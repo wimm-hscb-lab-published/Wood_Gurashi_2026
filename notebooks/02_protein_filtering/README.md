@@ -1,11 +1,18 @@
 # 2. Protein filtering
 
-Run one notebook per experiment to remove cells with unusually high protein read counts.
+Run one notebook per experiment to identify and remove cells with unusually high protein read counts.
 
-**Input** — `*_protein_unfiltered.dna+protein.h5`
+The filtering threshold is calculated independently for each donor.
 
-**Output** — `*_protein_filtered.dna+protein.h5`
+## Inputs and outputs
 
-The filtered file is saved beside the original file. BAM files are optional.
+| File | Filename |
+| --- | --- |
+| Input | `<donor>_protein_unfiltered.dna+protein.h5` |
+| Output | `<donor>_protein_filtered.dna+protein.h5` |
 
-[Previous step](../01_preprocessing/README.md) · [Next step](../03_sample_analysis/README.md)
+The filtered H5 file is saved in the same directory as the input file.
+
+BAM demultiplexing is optional.
+
+[Next step: Sample analysis](../03_sample_analysis/README.md)

@@ -1,19 +1,22 @@
 # Analysis scripts
 
-Run the following scripts in order from the project root.
+Slurm submission scripts for the Python analysis notebooks.
 
-| Step | Script |
+## Setup
+
+1. Download [mosaic.sif](https://zenodo.org/records/23871617/files/mosaic.sif?download=1) and save it in `envs/containers/`.
+2. Set `PROJECT` to the project root in each script.
+3. Select the notebooks to run in `NOTEBOOKS`.
+4. Adjust the Slurm settings for your computing environment.
+
+## Execution
+
+Submit the scripts in the following order from the project root.
+
+| Step | Command |
 | --- | --- |
-| Preprocessing | `01_Run_preprocessing_notebooks.sh` |
-| Protein filtering | `02_Run_protein_filtering_notebooks.sh` |
-| Sample analysis | `03_Run_sample_analysis_notebooks.sh` |
+| Preprocessing | `sbatch scripts/01_Run_preprocessing_notebooks.sh` |
+| Protein filtering | `sbatch scripts/02_Run_protein_filtering_notebooks.sh` |
+| Sample analysis | `sbatch scripts/03_Run_sample_analysis_notebooks.sh` |
 
-Set `PROJECT` and select the notebooks before submission.
-
-Example:
-
-```bash
-sbatch scripts/01_Run_preprocessing_notebooks.sh
-```
-
-[Python packages](pipelines/README.md)
+Check the execution logs and output files before proceeding to the next step.

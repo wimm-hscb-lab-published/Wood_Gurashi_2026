@@ -60,7 +60,7 @@ Use Apptainer or Singularity to run the analysis containers.
 | Environment | Setup |
 | --- | --- |
 | Python with Mission Bio Mosaic (`missionbio.mosaic-base`) | Download [mosaic.sif from Zenodo](https://zenodo.org/records/23871617/files/mosaic.sif?download=1) and save it as `envs/containers/mosaic.sif` in the repository. |
-| R | The Zenodo link for `r_env.sif` is pending. |
+| R | Download [renv.sif from Zenodo](https://zenodo.org/records/23871617/files/renv.sif?download=1) and save it as `envs/containers/renv.sif` in the repository. |
 
 ## Analysis workflow
 

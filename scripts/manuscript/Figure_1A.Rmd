@@ -1,0 +1,960 @@
+---
+title: "Oncoprint"
+output:
+  rmdformats::robobook:
+    lightbox: true
+    fig_caption: true
+---
+
+```{=html}
+<style type="text/css">
+  body{
+  font-size: 10pt;
+}
+</style>
+```
+
+# 1) Setup
+
+## - Defining work directory
+
+In this section, we define the working directory for the R Markdown document.
+
+```{r setup, include=TRUE}
+# Get the path of the current script
+# Then get the parent directory of the parent directory of the parent directory
+local_wd_folder <- dirname(dirname(dirname(rstudioapi::getSourceEditorContext()$path)))
+
+# Set the root directory for knitr to the local working directory
+knitr::opts_knit$set(root.dir = local_wd_folder)
+```
+
+## - Defining input data and output directories
+
+Here, we define the directories for input data and output files.
+
+```{r}
+data_folder <- paste(local_wd_folder, "/cohort_metadata", sep = '')
+results_folder <- paste(local_wd_folder, "/results", sep = '')
+```
+
+## - Setting seed
+
+Setting a seed ensures that any random processes are reproducible.
+
+```{r}
+# Set a seed for reproducibility
+set.seed(123)
+```
+
+## - Packages installation (optional)
+
+In this section, we ensure that all necessary packages are installed.
+
+```{r}
+# Ensure BiocManager is available for installation of Bioconductor packages
+#if (!requireNamespace("BiocManager", quietly = TRUE)) install.packages("BiocManager")
+#BiocManager::install(version = "3.20", ask = FALSE)
+
+# Define a list of required packages used in this script
+#packages_required <- c("ComplexHeatmap", "stringr", "ggplot2",
+#                        "unikn", "RColorBrewer", "yarrr", "dplyr",
+#                        "scales", "ggsci")
+
+# Identify any required packages that are not installed
+#packages_uninstalled <- packages_required[!(packages_required %in% installed.packages()[,"Package"])]
+
+# Install any uninstalled packages without asking for updates
+#if(length(packages_uninstalled)) BiocManager::install(packages_uninstalled, ask = FALSE)
+```
+
+## - Loading packages
+
+Here, we load the necessary packages for our analysis.
+
+```{r message=FALSE, warning=FALSE}
+library(stringr, quietly = TRUE)
+library(ComplexHeatmap, quietly = TRUE)
+library(ggplot2, quietly = TRUE)
+library(dplyr, quietly = TRUE)
+library(grid, quietly = TRUE)
+```
+
+## - Loading palettes
+
+In this section, we load additional color palettes and define some custom ones.
+
+```{r message=FALSE, warning=FALSE}
+# Load additional colour palette packages
+library(unikn, quietly = TRUE)
+library(RColorBrewer, quietly = TRUE)
+library(yarrr, quietly = TRUE)
+library(scales, quietly = TRUE)
+library(ggsci, quietly = TRUE)
+
+# Define a set of custom color palettes from the unikn package
+mix_1 <- usecol(pal = c(Karpfenblau, "white", Peach), n = 15)
+mix_2 <- usecol(pal = c(rev(pal_seeblau), "white", pal_pinky))
+mix_3 <- usecol(pal = c(rev(pal_bordeaux), "white", pal_petrol), n = 15)
+
+# Display the custom palettes
+seecol(list(mix_1, mix_2, mix_3), col_brd = "white", lwd_brd = 4, title = "Comparing palettes mixed from unikn colors", pal_names = c("mix_1", "mix_2", "mix_3"))
+
+# Define a second set of custom palettes from the RColorBrewer and yarrr packages
+brew_mix <- usecol(c(rev(brewer.pal(n = 4, name = "Reds")), "white", brewer.pal(n = 4, name = "Blues")), n = 13)
+brew_ext <- usecol(brewer.pal(n = 11, name = "Spectral"), n = 12)
+yarrr_mix <- usecol(c(piratepal("nemo"), piratepal("bugs")))
+yarrr_mod <- usecol(c(piratepal("ipod")), n = 9)
+
+# Display the second set of custom palettes
+seecol(pal = list(brew_mix, brew_ext, yarrr_mix, yarrr_mod), col_brd = "white", lwd_brd = 2, title = "Using usecol() and seecol() to mix and modify palettes", pal_names = c("brew_mix", "brew_ext", "yarrr_mix", "yarrr_mod"))
+
+# Define additional custom palettes from the scales package
+natjournals_palette <- pal_npg("nrc")(10)
+```
+
+## - Log Session Info
+
+Finally, we log the session information for reproducibility.
+
+```{r message=TRUE, warning=TRUE}
+# Write the session information to a text file
+#writeLines(capture.output(sessionInfo()), file.path(script_folder, 'Oncoprint_SessionInfo.txt'))
+
+# Print the session information
+sessionInfo()
+```
+
+# 2) Figure
+
+Oncoprint (Fig. 1A)
+
+Layout:
+
+- **Left panel** — TP53 paired barplot, mutation matrix, and the Cytogenetics
+  and Diagnosis tracks, split into WHO Monoallelic / WHO Biallelic.
+- **Right panel, top** — annotation-only heatmap with the same column split,
+  grouped under "Determined from bulk" (WHO class, ICC class) and "Inferred from
+  single-cell" (SC class, TP53 clone CNAs, TP53 clone evol., Co-mutations).
+- **Right panel, bottom** — all legends packed in a single boxed block.
+
+## - Loading input files
+
+Here we load the CSV files containing clinical, mutation, laboratory and
+single-cell metadata, plus the per-patient TP53 mutation counts used by the
+paired barplot above the matrix.
+
+```{r}
+Clinical_metadata <- read.csv(paste(data_folder, '/Cohort_clinical_metadata.csv', sep = ''), row.names = 'Patient.ID')
+Mutation_metadata <- read.csv(paste(data_folder, '/Cohort_mutation_metadata.csv', sep = ''), row.names = 'Patient.ID')
+Laboratory_data <- read.csv(paste(data_folder, '/Cohort_laboratory_data.csv', sep = ''), row.names = 'Patient.ID')
+Singlecell_data <- read.csv(paste(data_folder, '/Cohort_single_cell_metadata.csv', sep = ''), row.names = 'Patient.ID')
+
+# Per-patient TP53 mutation counts, for the paired barplot above the TP53 row.
+TP53_counts <- read.csv(
+  paste(data_folder, '/Cohort_number_TP53_mutations.csv', sep = ''),
+  row.names = 'Patient.ID'
+)
+
+Clinical_metadata <- Clinical_metadata[rownames(Laboratory_data %>% arrange(-Blast.count)),]
+Mutation_metadata <- Mutation_metadata[rownames(Laboratory_data %>% arrange(-Blast.count)),]
+Singlecell_data <- Singlecell_data[rownames(Mutation_metadata),]
+
+# Gene (row) order: by number of mutated patients, descending. Ties are broken
+# by `gene_tiebreak` (genes not listed there go last, in CSV order).
+gene_tiebreak <- c('TP53', 'ASXL1', 'DNMT3A', 'TET2', 'ZRSR2', 'U2AF1', 'BCORL1',
+                   'PHF6', 'CALR', 'CEBPA', 'SRSF2', 'GATA2', 'SF3B1', 'BRAF',
+                   'BCOR', 'SETBP1')
+gene_tiebreak <- c(intersect(gene_tiebreak, colnames(Mutation_metadata)),
+                   setdiff(colnames(Mutation_metadata), gene_tiebreak))
+
+gene_freq  <- colSums(!is.na(Mutation_metadata) & Mutation_metadata != '')
+gene_order <- gene_tiebreak[order(-gene_freq[gene_tiebreak], seq_along(gene_tiebreak))]
+```
+
+## - Heatmap
+
+### - Cell geometry
+
+All glyph dimensions are specified here in centimetres and the drawing fractions
+are derived from them, so the figure is retuned by changing these numbers rather
+than by balancing interacting scale factors.
+
+- `sq_side_cm` — side of the mutation square.
+- `row_gap_cm` — blank space between adjacent gene rows.
+- `col_gap_cm` — blank space between adjacent patient columns.
+- `tp53_bar_h_cm` — height of the paired TP53 count barplot track.
+- `split_gap_mm` — gap between the WHO Monoallelic and WHO Biallelic blocks,
+  shared by the left and right panels so their columns line up.
+
+```{r}
+sq_side_cm <- 0.40   # mutation square side
+row_gap_cm <- 0.12   # blank space between gene rows
+col_gap_cm <- 0.10   # blank space between patient columns
+
+# Cell box dimensions implied by the above.
+cell_w_cm <- sq_side_cm + col_gap_cm
+cell_h_cm <- sq_side_cm + row_gap_cm
+
+# Fractions of the cell box, used by the glyph functions. Width and height are
+# derived independently so the square renders square in a non-square cell.
+SQ_W_FRAC <- sq_side_cm / cell_w_cm
+SQ_H_FRAC <- sq_side_cm / cell_h_cm
+
+# Annotation blocks share the column width, so their height is pinned to the
+# same value to keep them square.
+square_size <- unit(cell_w_cm, "cm")
+
+# Height of the paired TP53 barplot track.
+tp53_bar_h_cm <- 2.4
+
+# Gap between the two column-split blocks (both panels).
+split_gap_mm <- 5
+```
+
+### - Mutation matrix colors
+
+Each mutation cell is drawn as a square split along its bottom-left / top-right
+diagonal into two triangles. The **top-left triangle** is filled black when the
+gene carries a variant identified in bulk; the **bottom-right triangle** is
+filled green when the gene carries a variant identified in single cells.
+
+Cell values are semicolon-separated states from `Cohort_mutation_metadata.csv`:
+`Bulk`, `Single`. `Bulk;Single` is the composite case above.
+
+```{r}
+# Blank / NA cells mean "no mutation detected in this gene".
+Mutation_metadata[is.na(Mutation_metadata)] <- ''
+
+# Split composite cells on ';' and trim whitespace.
+get_type_fun <- function(x) trimws(strsplit(x, ";")[[1]])
+
+# Glyph colours: single source of truth for the bulk/single-cell mapping
+# (triangles, barplot bars and the legend).
+col_bulk  <- "black"      # top-left triangle + left bar: bulk
+col_sc    <- "#009E73"    # bottom-right triangle + right bar: single cell
+col_bg_sq <- "grey93"     # empty square
+
+# ---- Glyph drawing helpers --------------------------------------------------
+
+# Top-left triangle: bottom-left -> top-left -> top-right.
+draw_tri_bulk <- function(x, y, w, h, fill = col_bulk) {
+  hw <- w * SQ_W_FRAC / 2
+  hh <- h * SQ_H_FRAC / 2
+  grid.polygon(
+    x = unit.c(x - hw, x - hw, x + hw),
+    y = unit.c(y - hh, y + hh, y + hh),
+    gp = gpar(fill = fill, col = NA)
+  )
+}
+
+# Bottom-right triangle: bottom-left -> bottom-right -> top-right.
+draw_tri_sc <- function(x, y, w, h, fill = col_sc) {
+  hw <- w * SQ_W_FRAC / 2
+  hh <- h * SQ_H_FRAC / 2
+  grid.polygon(
+    x = unit.c(x - hw, x + hw, x + hw),
+    y = unit.c(y - hh, y - hh, y + hh),
+    gp = gpar(fill = fill, col = NA)
+  )
+}
+
+# Empty cell: pale square.
+draw_background <- function(x, y, w, h) {
+  grid.rect(
+    x, y,
+    w * SQ_W_FRAC, h * SQ_H_FRAC,
+    gp = gpar(fill = col_bg_sq, col = NA)
+  )
+}
+
+# ---- alter_fun --------------------------------------------------------------
+alter_fun = list(
+  background = function(x, y, w, h) {
+    draw_background(x, y, w, h)
+  },
+  `Bulk` = function(x, y, w, h) {
+    draw_tri_bulk(x, y, w, h)
+  },
+  `Single` = function(x, y, w, h) {
+    draw_tri_sc(x, y, w, h)
+  }
+)
+
+# oncoPrint requires a named colour vector matching the alter_fun states; its
+# built-in legend is suppressed and replaced by the boxed legend block.
+col = c(
+  "Bulk"   = col_bulk,
+  "Single" = col_sc
+)
+```
+
+### - Paired barplot annotation
+
+`anno_barplot()` stacks the columns of a matrix; it has no grouped mode. The
+paired bars are therefore drawn by a small custom `AnnotationFunction`.
+
+```{r}
+# Build a grouped (side-by-side) barplot annotation.
+#
+#   mat        numeric matrix, one row per column of the heatmap, one column
+#              per bar within each group
+#   fills      one fill colour per column of `mat`, left to right
+#   ymax       top of the shared y scale
+#   ticks      axis tick positions
+#   group_frac fraction of a column's width occupied by the bar group
+make_grouped_barplot <- function(mat, fills, ymax, ticks,
+                                 height = unit(2.4, "cm"),
+                                 group_frac = 0.82,
+                                 axis_gp = gpar(fontsize = 10, fontfamily = "sans")) {
+
+  AnnotationFunction(
+    fun = function(index, k, n) {
+      n_col <- length(index)
+      n_bar <- ncol(mat)
+      bar_w <- group_frac / n_bar
+
+      pushViewport(viewport(
+        xscale = c(0.5, n_col + 0.5),
+        yscale = c(0, ymax)
+      ))
+
+      for (i in seq_along(index)) {
+        v <- as.numeric(mat[index[i], ])
+
+        for (j in seq_len(n_bar)) {
+          if (is.na(v[j]) || v[j] <= 0) next
+
+          # Bars are laid out left to right, centred on the column.
+          xc <- i - group_frac / 2 + bar_w * (j - 0.5)
+
+          grid.rect(
+            x      = unit(xc, "native"),
+            y      = unit(0, "native"),
+            width  = unit(bar_w, "native"),
+            height = unit(v[j], "native"),
+            just   = c("centre", "bottom"),
+            gp     = gpar(fill = fills[j], col = NA)
+          )
+        }
+      }
+
+      # One axis for the whole track, on the left edge of the first slice.
+      if (k == 1) {
+        grid.yaxis(at = ticks, label = ticks, gp = axis_gp)
+      }
+
+      popViewport()
+    },
+    var_import = list(
+      mat = mat, fills = fills, ymax = ymax, ticks = ticks,
+      group_frac = group_frac, axis_gp = axis_gp
+    ),
+    which = "column",
+    height = height,
+    subsettable = FALSE
+  )
+}
+```
+
+### - Selecting relevant clinical metadata for visualisation
+
+IPSS-M is read from the CSV but not displayed.
+
+```{r}
+colnames(Clinical_metadata) <- c('IPSS-M',
+                                 'WHO',
+                                 'ICC',
+                                 'Cytogenetics',
+                                 'Diagnosis')
+```
+
+```{r}
+# Subset Clinical_metadata to keep only the displayed columns (IPSS-M dropped)
+Clinical_metadata_selected <- Clinical_metadata[,c(
+                                 'WHO',
+                                 'ICC',
+                                 'Cytogenetics',
+                                 'Diagnosis')]
+
+# Subset Mutation_metadata to keep only the rows that have the same row names as Clinical_metadata_selected
+Mutation_metadata <- Mutation_metadata[rownames(Clinical_metadata_selected),]
+```
+
+### - Defining categories and levels order
+
+```{r}
+Clinical_metadata_selected$`Diagnosis` <- factor(Clinical_metadata_selected$`Diagnosis`,
+                                                 levels = c('AML', 'MDS', 'cMDS', 'MPN'))
+
+Clinical_metadata_selected$`Cytogenetics` <- factor(Clinical_metadata_selected$`Cytogenetics`,
+                                                     levels = c('Abnormal', 'Normal', 'Not done'))
+
+Clinical_metadata_selected$`WHO class` <- factor(Clinical_metadata_selected$`WHO`,
+                                                 levels = c('Bi Allelic', 'Mono Allelic'))
+
+Clinical_metadata_selected$`ICC class` <- factor(Clinical_metadata_selected$`ICC`,
+                                                 levels = c('Multi Hit', 'Single Hit'))
+
+# Drop the raw WHO/ICC columns now that WHO class / ICC class exist
+Clinical_metadata_selected <- Clinical_metadata_selected[, c('Cytogenetics', 'Diagnosis',
+                                                             'WHO class', 'ICC class')]
+```
+
+```{r}
+Singlecell_metadata <- data.frame(row.names = rownames(Singlecell_data))
+
+Singlecell_metadata$`SC class` <- factor(
+  Singlecell_data$scDNAseq.Classification,
+  levels = c('Bi Allelic', 'Mono Allelic')
+)
+
+# Copy-number alteration of the TP53 clone, called from the single-cell data
+# (source column: CNA).
+Singlecell_metadata$`TP53 clone CNAs` <- factor(
+  Singlecell_data$CNA,
+  levels = c('Yes', 'No')
+)
+
+# TP53 clone evolution (source column: TP53.clone.evolution). The
+# Branching -> Parallel recode is retained for older exports of this table.
+clonal_raw <- as.character(Singlecell_data$TP53.clone.evolution)
+clonal_raw[clonal_raw == 'Branching'] <- 'Parallel'
+Singlecell_metadata$`TP53 clone evolution` <- factor(
+  clonal_raw,
+  levels = c('Linear', 'Parallel', 'Undetermined')
+)
+
+# Co-mutations (source column: Comutations). 'None' is shown as N/A in the
+# legend and takes the neutral grey.
+Singlecell_metadata$`Co-mutations` <- factor(
+  Singlecell_data$Comutations,
+  levels = c('Co-occuring', 'Independent', 'Both', 'None')
+)
+```
+
+### - Defining patients order
+
+```{r}
+# Carry the patient ID as an explicit column and extract its numeric index
+# (e.g. 'PT04' -> 4) for ordering.
+metadata_merged <- Clinical_metadata_selected
+metadata_merged$Patient.ID <- rownames(Clinical_metadata_selected)
+metadata_merged$pt_number  <- as.numeric(gsub("\\D", "", metadata_merged$Patient.ID))
+
+# Split group = WHO class, with PT04 forced to Mono Allelic and everything else
+# (including WHO class NA) assigned to Bi Allelic.
+grp <- ifelse(as.character(metadata_merged$`WHO class`) == 'Mono Allelic',
+              'Mono Allelic', 'Bi Allelic')
+grp[is.na(grp)] <- 'Bi Allelic'
+grp[metadata_merged$Patient.ID == 'PT04'] <- 'Mono Allelic'
+metadata_merged$Group <- factor(grp, levels = c('Mono Allelic', 'Bi Allelic'))
+
+# Order: Mono Allelic block first, then Bi Allelic; ascending patient number
+# within each block.
+metadata_merged <- metadata_merged %>% arrange(Group, pt_number)
+
+pt_order <- metadata_merged$Patient.ID
+
+Clinical_metadata_selected <- Clinical_metadata_selected[pt_order,]
+Laboratory_data <- Laboratory_data[pt_order,1,drop=F]
+Mutation_metadata <- Mutation_metadata[pt_order,]
+Singlecell_metadata <- Singlecell_metadata[pt_order,]
+
+PTs_split <- data.frame(row.names = pt_order)
+PTs_split[,'Group'] <- metadata_merged$Group
+PTs_split$Group <- factor(PTs_split$Group, levels = c('Mono Allelic', 'Bi Allelic'))
+
+# Titles of the two column blocks (left panel only).
+split_titles <- c('WHO Monoallelic', 'WHO Biallelic')
+```
+
+### - Annotation colours
+
+```{r}
+colors_top_annotation <-  list(
+  `Diagnosis` = c('AML'  = '#26215e',
+                  'MDS'  = '#5b2d8e',
+                  'cMDS' = '#e0427d',
+                  'MPN'  = '#3b7cc3'),
+  `Cytogenetics` = c('Abnormal' = '#7f4f24',
+                     'Normal'   = '#b6ad90',
+                     'Not done' = '#D9D9D9'),
+  `WHO class` = c('Mono Allelic' = '#f9bc5a',
+                  'Bi Allelic'   = '#b92831'),
+  `ICC class` = c('Single Hit' = '#f9bc5a',
+                  'Multi Hit'  = '#b92831'),
+  `SC class` = c('Mono Allelic' = '#f9bc5a',
+                 'Bi Allelic'   = '#b92831'),
+  `TP53 clone CNAs` = c('Yes' = '#5c6098',
+                        'No'  = '#c7c9df'),
+  `TP53 clone evolution` = c('Linear'       = '#507aa8',
+                             'Parallel'     = '#8f6caa',
+                             'Undetermined' = '#d9d9d8'),
+  `Co-mutations` = c('Co-occuring' = '#78bfb4',
+                     'Independent' = '#CDE7E3',
+                     'Both'        = '#1dbfcf',
+                     'None'        = '#D9D9D9')
+)
+```
+
+### - Legends
+
+All legends are built by hand so their labels can differ from the factor levels
+(e.g. 'Bi Allelic' -> 'Biallelic', 'None' -> 'N/A') and so they can be packed
+into the boxed block on the right. Fill colours are always read from
+`colors_top_annotation` / `col_bulk` / `col_sc`, so legends cannot drift from
+the tracks.
+
+Arrangement (matching the target layout):
+
+- Row 1: Variant detection | Cytogenetics | Diagnosis
+- Row 2: [WHO class / SC class] | ICC class | [TP53 clone evolution / TP53 clone CNAs] | Co-mutations
+
+```{r}
+lgd_title_gp  <- gpar(fontsize = 11, fontfamily = "sans", fontface = "bold")
+lgd_labels_gp <- gpar(fontsize = 10, fontfamily = "sans")
+
+# levels: factor levels in legend order; labels: what to print for them.
+make_lgd <- function(title, track, levels, labels = levels, ...) {
+  Legend(
+    title       = title,
+    labels      = labels,
+    legend_gp   = gpar(fill = unname(colors_top_annotation[[track]][levels])),
+    title_gp    = lgd_title_gp,
+    labels_gp   = lgd_labels_gp,
+    grid_width  = unit(4, "mm"),
+    grid_height = unit(4, "mm"),
+    ...
+  )
+}
+
+lgd_detection <- Legend(
+  title       = "Variant detection",
+  labels      = c("Identified in bulk", "Identified in single-cell"),
+  legend_gp   = gpar(fill = c(col_bulk, col_sc)),
+  title_gp    = lgd_title_gp,
+  labels_gp   = lgd_labels_gp,
+  grid_width  = unit(4, "mm"),
+  grid_height = unit(4, "mm")
+)
+
+lgd_cyto <- make_lgd("Cytogenetics", "Cytogenetics",
+                     c('Abnormal', 'Normal', 'Not done'))
+
+lgd_diag <- make_lgd("Diagnosis", "Diagnosis",
+                     c('AML', 'MDS', 'cMDS', 'MPN'))
+
+lgd_who <- make_lgd("WHO class", "WHO class",
+                    c('Bi Allelic', 'Mono Allelic'),
+                    c('Biallelic', 'Monoallelic'))
+
+lgd_icc <- make_lgd("ICC class", "ICC class",
+                    c('Multi Hit', 'Single Hit'),
+                    c('Multi-hit', 'Single-hit'))
+
+lgd_sc <- make_lgd("SC class", "SC class",
+                   c('Bi Allelic', 'Mono Allelic'),
+                   c('Multi-hit', 'Single-hit'))
+
+lgd_evo <- make_lgd(expression(bolditalic("TP53") ~ bold("clone evolution")),
+                    "TP53 clone evolution",
+                    c('Linear', 'Parallel', 'Undetermined'),
+                    ncol = 2, by_row = TRUE)
+
+lgd_cna <- make_lgd("TP53 clone CNAs", "TP53 clone CNAs",
+                    c('Yes', 'No'),
+                    nrow = 1)
+
+lgd_comut <- make_lgd("Co-mutations", "Co-mutations",
+                      c('Co-occuring', 'Independent', 'Both', 'None'),
+                      c('Co-occuring', 'Independent', 'Both', 'N/A'))
+
+lgd_row1 <- packLegend(lgd_detection, lgd_cyto, lgd_diag,
+                       direction = "horizontal", column_gap = unit(8, "mm"))
+
+lgd_row2 <- packLegend(
+  packLegend(lgd_who, lgd_sc,  direction = "vertical", row_gap = unit(4, "mm")),
+  lgd_icc,
+  packLegend(lgd_evo, lgd_cna, direction = "vertical", row_gap = unit(4, "mm")),
+  lgd_comut,
+  direction = "horizontal", column_gap = unit(8, "mm")
+)
+
+lgd_all <- packLegend(lgd_row1, lgd_row2,
+                      direction = "vertical", row_gap = unit(6, "mm"))
+```
+
+### - Left panel annotations
+
+Top: the paired TP53 count barplot (bulk left in black, single cell right in
+green). Bottom: Cytogenetics, Diagnosis.
+
+```{r}
+n_genes <- ncol(Mutation_metadata)
+n_patients <- nrow(Mutation_metadata)
+
+# ---- TP53 count matrix ------------------------------------------------------
+tp53_ord <- TP53_counts[pt_order, , drop = FALSE]
+
+if (anyNA(tp53_ord$TP53_bulk) || anyNA(tp53_ord$TP53_scDNA)) {
+  stop("TP53 count table is missing rows for: ",
+       paste(pt_order[is.na(tp53_ord$TP53_bulk)], collapse = ", "))
+}
+
+tp53_stack <- cbind(
+  Bulk   = tp53_ord$TP53_bulk,
+  Single = tp53_ord$TP53_scDNA
+)
+rownames(tp53_stack) <- rownames(tp53_ord)
+
+tp53_max <- max(tp53_stack)
+tp53_ticks <- seq(0, tp53_max, by = if (tp53_max > 8) 2 else 1)
+
+# ---- Top annotation ---------------------------------------------------------
+top_ha <- HeatmapAnnotation(
+  `TP53 variants` = make_grouped_barplot(
+    tp53_stack,
+    fills  = c(col_bulk, col_sc),
+    ymax   = tp53_max,
+    ticks  = tp53_ticks,
+    height = unit(tp53_bar_h_cm, "cm")
+  ),
+  gap = unit(0.75, "mm"),
+  show_annotation_name = TRUE,
+  annotation_name_side = "left",
+  annotation_name_rot = 90,
+  # Clear the tick labels of the custom y axis.
+  annotation_name_offset = unit(8, "mm"),
+  annotation_name_gp = gpar(fontsize = 12, fontfamily = 'sans', fontface = 'bold')
+)
+
+# ---- Bottom annotation ------------------------------------------------------
+left_bottom_df <- Clinical_metadata_selected[pt_order, c('Cytogenetics', 'Diagnosis')]
+
+bottom_ha <- HeatmapAnnotation(
+  df = left_bottom_df,
+  simple_anno_size = square_size,
+  gap = unit(0.75, "mm"),
+  gp = gpar(lwd = 2, col = "white"),
+  col = colors_top_annotation[colnames(left_bottom_df)],
+  show_annotation_name = TRUE,
+  annotation_name_side = "left",
+  show_legend = FALSE,
+  annotation_name_gp = gpar(fontsize = 12, fontfamily = "sans", fontface = "bold")
+)
+```
+
+### - Right panel annotations
+
+An annotation-only heatmap (zero-row matrix) sharing the left panel's column
+order, split, column width and split gap. The large gap after ICC class leaves
+room for the "Inferred from single-cell" header; both headers are drawn with
+`decorate_annotation()` after the panel is drawn.
+
+```{r}
+right_df <- cbind(
+  Clinical_metadata_selected[pt_order, c('WHO class', 'ICC class')],
+  Singlecell_metadata[pt_order, c('SC class', 'TP53 clone CNAs',
+                                  'TP53 clone evolution', 'Co-mutations')]
+)
+
+right_labels  <- c('WHO class', 'ICC class', 'SC class',
+                   'TP53 clone CNAs', 'TP53 clone evol.', 'Co-mutations')
+right_name_gp <- gpar(fontsize = 10, fontfamily = "sans", fontface = "bold")
+
+# Space between the two header groups (holds the second header).
+header_gap_mm <- 11
+
+right_ha <- HeatmapAnnotation(
+  df = right_df,
+  simple_anno_size = square_size,
+  gap = unit(c(0.75, header_gap_mm, 0.75, 0.75, 0.75), "mm"),
+  gp = gpar(lwd = 2, col = "white"),
+  col = colors_top_annotation[colnames(right_df)],
+  annotation_label = right_labels,
+  show_annotation_name = TRUE,
+  annotation_name_side = "left",
+  show_legend = FALSE,
+  annotation_name_gp = right_name_gp
+)
+
+# Patient IDs under the right panel.
+right_ids_ha <- HeatmapAnnotation(
+  id = anno_text(pt_order, rot = 90, just = "right",
+                 location = unit(1, "npc"),
+                 gp = gpar(fontsize = 10, fontfamily = "sans")),
+  show_annotation_name = FALSE
+)
+
+right_panel <- Heatmap(
+  matrix(nrow = 0, ncol = n_patients, dimnames = list(NULL, pt_order)),
+  name = "right_panel",
+  top_annotation = right_ha,
+  bottom_annotation = right_ids_ha,
+  column_split = PTs_split,
+  column_order = pt_order,
+  cluster_columns = FALSE,
+  column_gap = unit(split_gap_mm, "mm"),
+  column_title = NULL,
+  # IDs come from right_ids_ha; the matrix colnames would duplicate them.
+  show_column_names = FALSE,
+  show_heatmap_legend = FALSE,
+  width = unit(cell_w_cm * n_patients, "cm")
+)
+```
+
+### - Heatmap styling
+
+```{r}
+# Gap between the column annotations (top AND bottom) and the heatmap body.
+ht_opt$COLUMN_ANNO_PADDING = unit(2, "mm")
+ht_opt$ROW_ANNO_PADDING = unit(0, "cm")
+```
+
+### - Heatmap plotting
+
+The figure is composed on a 2 x 2 grid layout: the oncoprint spans the left
+column; the right column holds the annotation panel (top) and the boxed legend
+(bottom).
+
+```{r}
+# Create the oncoprint (left panel)
+onco_print <- oncoPrint(
+  t(Mutation_metadata[pt_order, ]),
+  alter_fun = alter_fun,
+  alter_fun_is_vectorized = FALSE,
+  get_type = get_type_fun,
+  col = col,
+  column_order = pt_order,
+  row_order = gene_order,
+  show_column_names = TRUE,
+  column_names_gp = gpar(fontsize = 10, fontfamily = "sans"),
+  remove_empty_rows = FALSE,
+  pct_side = "right",
+  border = FALSE,
+  column_split = PTs_split,
+  column_title = split_titles,
+  column_title_gp = gpar(fontsize = 13, fontfamily = "sans", fontface = "bold"),
+  right_annotation = NULL,
+  row_names_side = "left",
+  show_pct = FALSE,
+  row_names_gp = gpar(fontsize = 12, fontfamily = "sans", fontface = "italic"),
+  column_gap = unit(split_gap_mm, "mm"),
+  left_annotation = NULL,
+  show_heatmap_legend = FALSE,
+  bottom_annotation = bottom_ha,
+  top_annotation = top_ha,
+  height = unit(cell_h_cm * n_genes,    "cm"),
+  width  = unit(cell_w_cm * n_patients, "cm")
+)
+
+# ---- Canvas geometry (cm) ---------------------------------------------------
+body_w_cm <- cell_w_cm * n_patients + split_gap_mm / 10
+
+# Left: gene/annotation names + body + margins.
+left_w_cm <- 5.5 + body_w_cm
+left_h_cm <- 1.5 +                      # split titles
+             tp53_bar_h_cm +
+             n_genes * cell_h_cm +
+             2 * cell_w_cm + 0.5 +      # Cytogenetics + Diagnosis
+             2.5                        # patient IDs + margin
+
+# Right: annotation names + body + margins.
+right_w_cm     <- 5.5 + body_w_cm
+right_top_h_cm <- 1.5 +                 # "Determined from bulk" header
+                  6 * cell_w_cm +       # six tracks
+                  header_gap_mm / 10 +
+                  2.5                   # patient IDs + margin
+legend_h_cm    <- 7.5                   # boxed legend block + margin
+
+plot_width_cm  <- left_w_cm + right_w_cm
+plot_height_cm <- max(left_h_cm, right_top_h_cm + legend_h_cm)
+
+# ---- Composition ------------------------------------------------------------
+draw_fig1A <- function() {
+  grid.newpage()
+  pushViewport(viewport(
+    name = "fig1a_layout",
+    layout = grid.layout(
+      nrow = 2, ncol = 2,
+      widths  = unit(c(left_w_cm, right_w_cm), "cm"),
+      heights = unit(c(right_top_h_cm, 1), c("cm", "null"))
+    )
+  ))
+
+  # Left panel: oncoprint
+  seekViewport("fig1a_layout")
+  pushViewport(viewport(layout.pos.row = 1:2, layout.pos.col = 1, name = "fig1a_left"))
+  draw(onco_print, newpage = FALSE,
+       show_heatmap_legend = FALSE, show_annotation_legend = FALSE,
+       padding = unit(c(4, 4, 8, 2), "mm"))
+
+  # Right panel, top: annotation-only heatmap
+  seekViewport("fig1a_layout")
+  pushViewport(viewport(layout.pos.row = 1, layout.pos.col = 2, name = "fig1a_right"))
+  draw(right_panel, newpage = FALSE,
+       show_heatmap_legend = FALSE, show_annotation_legend = FALSE,
+       padding = unit(c(2, 2, 12, 2), "mm"))
+
+  # Group headers, left-aligned just outside the annotation names.
+  name_w   <- max_text_width(right_labels, gp = right_name_gp)
+  header_x <- unit(0, "npc") - name_w - unit(6, "mm")
+  header_gp <- gpar(fontsize = 11, fontfamily = "sans")
+
+  decorate_annotation("WHO class", slice = 1, {
+    grid.text(expression(bold(underline("Determined from bulk"))),
+              x = header_x, y = unit(1, "npc") + unit(3, "mm"),
+              just = c("left", "bottom"), gp = header_gp)
+  })
+  decorate_annotation("SC class", slice = 1, {
+    grid.text(expression(bold(underline("Inferred from single-cell"))),
+              x = header_x, y = unit(1, "npc") + unit(3, "mm"),
+              just = c("left", "bottom"), gp = header_gp)
+  })
+
+  # Right panel, bottom: boxed legend block
+  seekViewport("fig1a_layout")
+  pushViewport(viewport(layout.pos.row = 2, layout.pos.col = 2, name = "fig1a_legend"))
+  box_pad <- unit(5, "mm")
+  # Packed legend size is stored as attributes on its grob (this is what
+  # ComplexHeatmap's unexported width()/height() methods return).
+  lgd_w <- attr(lgd_all@grob, "width")
+  lgd_h <- attr(lgd_all@grob, "height")
+  pushViewport(viewport(
+    x = unit(0.5, "npc"), y = unit(1, "npc") - unit(2, "mm"),
+    width  = lgd_w + 2 * box_pad,
+    height = lgd_h + 2 * box_pad,
+    just = c("centre", "top")
+  ))
+  grid.rect(gp = gpar(lwd = 2, col = "black", fill = NA))
+  draw(lgd_all, x = box_pad, y = unit(1, "npc") - box_pad, just = c("left", "top"))
+
+  upViewport(0)
+}
+
+# Save PNG
+png(
+  filename = file.path(results_folder, "figures", "Fig_1A.png"),
+  units = "cm",
+  width = plot_width_cm,
+  height = plot_height_cm,
+  res = 300,
+  type = "cairo"
+)
+draw_fig1A()
+invisible(dev.off())
+
+# Save PDF
+pdf(
+  file = file.path(results_folder, "figures", "Fig_1A.pdf"),
+  width = plot_width_cm / 2.54,
+  height = plot_height_cm / 2.54
+)
+draw_fig1A()
+invisible(dev.off())
+```
+
+# 3) PTs subsets
+
+```{r}
+dir.create(path = paste(results_folder, '/figures/Additional', sep = ''), showWarnings = F)
+
+subset_tracks <- c('Cytogenetics', 'Diagnosis', 'WHO class', 'ICC class',
+                   'SC class', 'TP53 clone CNAs', 'TP53 clone evolution', 'Co-mutations')
+
+for (selected_pt in pt_order) {
+
+  Laboratory_data_subset <- Laboratory_data[selected_pt,1,drop=FALSE]
+  Mutation_metadata_subset <- Mutation_metadata[selected_pt,]
+
+  # Single-row count matrix for this patient, sharing the cohort y scale.
+  tp53_stack_subset <- tp53_stack[selected_pt, , drop = FALSE]
+
+  bottom_annotation_subset <- cbind(
+    Clinical_metadata_selected[selected_pt, c('Cytogenetics', 'Diagnosis', 'WHO class', 'ICC class'), drop = FALSE],
+    Singlecell_metadata[selected_pt, c('SC class', 'TP53 clone CNAs',
+                                       'TP53 clone evolution', 'Co-mutations'), drop = FALSE]
+  )
+
+  ###
+
+  top_ha_pt <- HeatmapAnnotation(
+    `TP53 variants` = make_grouped_barplot(
+      tp53_stack_subset,
+      fills  = c(col_bulk, col_sc),
+      ymax   = tp53_max,
+      ticks  = tp53_ticks,
+      height = unit(tp53_bar_h_cm, "cm")
+    ),
+    gap = unit(0, "mm"),
+    show_annotation_name = TRUE,
+    annotation_name_side = "left",
+    annotation_name_gp = gpar(fontsize = 10, fontfamily = 'sans', fontface = 'bold')
+  )
+
+  bottom_ha_pt <- HeatmapAnnotation(
+    df = bottom_annotation_subset,
+    `Blast %` = anno_barplot(Laboratory_data_subset[rownames(Mutation_metadata_subset),'Blast.count']),
+    simple_anno_size = square_size,
+    gap = unit(0.75, "mm"),
+    gp = gpar(lwd = 2, col = 'white'),
+    col = colors_top_annotation[subset_tracks],
+    show_annotation_name = TRUE,
+    annotation_name_side = "left",
+    show_legend = TRUE,
+    annotation_name_gp = gpar(fontsize = 10, fontfamily = 'sans', fontface = 'bold'),
+    annotation_legend_param = setNames(
+      rep(list(list(direction = "vertical")), length(subset_tracks)),
+      subset_tracks
+    )
+  )
+
+  ###
+
+  onco_pt <- oncoPrint(t(Mutation_metadata_subset),
+                       alter_fun = alter_fun,
+                       alter_fun_is_vectorized = FALSE,
+                       get_type = get_type_fun,
+                       col = col,
+                       row_order = gene_order,
+                       show_column_names = TRUE,
+                       remove_empty_rows = FALSE,
+                       pct_side = "right",
+                       border = FALSE,
+                       right_annotation = NULL,
+                       row_names_side = "left", show_pct = FALSE,
+                       row_names_gp = gpar(fontsize = 12, fontfamily = 'sans',
+                                           fontface = 'italic'),
+                       left_annotation = NULL,
+                       show_heatmap_legend = FALSE,
+                       bottom_annotation = bottom_ha_pt,
+                       top_annotation = top_ha_pt,
+                       column_title = "")
+
+  png(filename = file.path(results_folder, 'figures/Additional',
+                           paste0("Oncoprint", "_", selected_pt, ".png")),
+      units = "cm", width = 4.65*1.325, height = 16 + tp53_bar_h_cm, res = 300, type='cairo')
+
+  draw(onco_pt,
+       heatmap_legend_side = "right",
+       annotation_legend_side = "right",
+       annotation_legend_list = list(lgd_detection),
+       ht_gap = unit(6, "mm"))
+
+  invisible(dev.off())
+
+  pdf(file = file.path(results_folder, 'figures/Additional',
+                       paste0("Oncoprint", "_", selected_pt, ".pdf")),
+      width =  4.65*1.325 / 2.54, height = (16 + tp53_bar_h_cm) / 2.54)
+
+  draw(onco_pt,
+       heatmap_legend_side = "right",
+       annotation_legend_side = "right",
+       annotation_legend_list = list(lgd_detection),
+       ht_gap = unit(6, "mm"))
+
+  invisible(dev.off())
+
+}
+```

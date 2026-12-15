@@ -1,0 +1,313 @@
+---
+title: "Figures S4, S5 and S6"
+output: 
+  rmdformats::robobook:
+    lightbox: true
+    fig_caption: true
+---
+
+## - Setting work directories
+  
+Defining work directory within rmarkdown chunk
+
+```{r setup, include=TRUE}
+local_wd_folder = dirname(dirname(dirname(rstudioapi::getSourceEditorContext()$path)))
+knitr::opts_knit$set(root.dir = local_wd_folder)
+```
+
+```{r}
+setwd(local_wd_folder)
+```
+
+## - Setting seed
+
+This step ensures reproducibility in randomized processes
+
+```{r}
+set.seed(seed = 123, kind = "Mersenne-Twister", normal.kind = "Inversion")
+```
+
+## - Options
+
+```{r}
+options(Seurat.object.assay.version = 'v3')
+options(future.globals.maxSize= 891289600*200)
+```
+
+## - Loading packages
+
+```{r}
+reticulate::use_condaenv('/project/meadlab/kgurashi/miniconda3/envs/sceasy')
+```
+
+```{r}
+library(Seurat)
+library(future)
+plan("multisession", workers = 10)
+library(ggplot2)
+library(dplyr)
+library(harmony)
+```
+
+## - Loading palettes
+
+```{r}
+# Load additional colour palette packages
+library(unikn, quietly = TRUE)
+library(RColorBrewer, quietly = TRUE)
+library(yarrr, quietly = TRUE)
+library(scales, quietly = TRUE)
+library(ggsci, quietly = TRUE)
+
+# Define a set of custom color palettes from the unikn package
+mix_1 <- usecol(pal = c(Karpfenblau, "white", Peach), n = 15)
+mix_2 <- usecol(pal = c(rev(pal_seeblau), "white", pal_pinky))
+mix_3 <- usecol(pal = c(rev(pal_bordeaux), "white", pal_petrol), n = 15)
+
+# Display the custom palettes
+seecol(list(mix_1, mix_2, mix_3), col_brd = "white", lwd_brd = 4, title = "Comparing palettes mixed from unikn colors", pal_names = c("mix_1", "mix_2", "mix_3"))
+
+# Define a second set of custom palettes from the RColorBrewer and yarrr packages
+brew_mix <- usecol(c(rev(brewer.pal(n = 4, name = "Reds")), "white", brewer.pal(n = 4, name = "Blues")), n = 13)
+brew_ext <- usecol(brewer.pal(n = 11, name = "Spectral"), n = 12)
+yarrr_mix <- usecol(c(piratepal("nemo"), piratepal("bugs")))
+yarrr_mod <- usecol(c(piratepal("ipod")), n = 9)
+
+gradient_exp <- rev(c('#710D10', '#A21317', brew_mix[1:8], '#E9EBEF'))
+
+# Display the second set of custom palettes
+seecol(pal = list(brew_mix, brew_ext, yarrr_mix, yarrr_mod), col_brd = "white", lwd_brd = 2, title = "Using usecol() and seecol() to mix and modify palettes", pal_names = c("brew_mix", "brew_ext", "yarrr_mix", "yarrr_mod"))
+
+# Define additional custom palettes from the scales package
+natjournals_palette <- pal_npg("nrc")(10)
+```
+
+# 2. Loading integrated protein single cell object
+
+```{r}
+OUT_MERGED <- file.path(local_wd_folder, 'results/integrated/DNA_Integrated.rds')
+combined_dna_pro <- qs::qread(OUT_MERGED)
+```
+
+# 3. Plotting figures S4, S5 and S6: every clone of PT13, PT17 and PT08
+
+One image per DNA clone (`Clone`) for PT13 (Fig S4), PT17 (Fig S5) and PT08 (Fig S6).
+Each image shows, top to bottom: a legend with only the cell types found in that clone, a
+UMAP with only that clone's cells coloured by cell type (all other cells grey), and a
+stacked bar of the clone's cell-type composition (%). The three parts have the same width,
+fixed in inches, so the UMAP keeps the Fig 1C / 1D ratio in every image. Images carry no
+title: the clone is in the file name, and clone sizes are printed and saved in the CSV.
+
+```{r, fig.width=3.9, fig.height=5.5}
+suppressPackageStartupMessages({
+    library(dplyr)
+    library(ggplot2)
+    library(patchwork)
+    library(colorspace)
+})
+
+# ── Which patient goes to which figure ───────────────────────────────────────
+clone_figs <- c(PT13 = "Fig_S4", PT17 = "Fig_S5", PT08 = "Fig_S6")
+
+# ── Parameters ───────────────────────────────────────────────────────────────
+min_clone_cells_cl <- 5      # smaller clones are pooled as "Other"
+min_pct_label_cl   <- 1      # bar segments below this % get no label
+inside_cut_cl      <- 10     # segments at least this wide get their % written inside
+label_gap_cl       <- 9      # minimum spacing (in % units) between call-out labels
+bar_text_in_cl     <- 3.8    # text size of the % written inside bar segments
+bar_text_out_cl    <- 3.4    # text size of the call-out % under the bar
+umap_w_cl          <- 3.6    # UMAP panel width (in)
+umap_aspect_cl     <- 5 / 5.5            # UMAP panel height / width (same as Fig 1C / 1D)
+umap_h_cl          <- umap_w_cl * umap_aspect_cl
+bar_h_cl           <- 0.9    # stacked-bar panel height (in)
+legend_ncol_cl     <- 3      # legend columns (above the UMAP, same width as the UMAP and bar)
+legend_row_h_cl    <- 0.22   # height of one legend row (in)
+legend_text_pt_cl  <- 8.5    # legend text size (pt); shrunk automatically if a name would not fit
+raster_dpi_cl      <- 600    # points are rasterised in the PDFs (text and bars stay vector)
+
+# ── Cell-type colours (Fig 1C palette) ───────────────────────────────────────
+ct_cols_cl <- c(
+    "B cell"          = "#B07AA1",
+    "Plasma cell"     = "#8CD17D",
+    "CD14+ monocyte"  = "#F28E2B",
+    "CD16+ monocyte"  = "#FFBE7D",
+    "Mono/Macrophage" = "#5A5A5A",
+    "CD4+ T cell"     = "#9D7660",
+    "CD8+ T cell"     = "#514DAD",
+    "cDC"             = "#F1CE63",
+    "pDC"             = "#86BCB6",
+    "NK cell"         = "#FABFD2",
+    "Erythroblast"    = "#E15759",
+    "HSPC"            = "#4E79A7",
+    "Other T cell"    = "#BAB0AC"
+)
+miss_cl <- setdiff(unique(na.omit(as.character(combined_dna_pro$Celltype_revised_refined))), names(ct_cols_cl))
+if (length(miss_cl)) ct_cols_cl <- c(ct_cols_cl, setNames(scales::hue_pal()(length(miss_cl)), miss_cl))
+ct_cols_cl_dark <- setNames(darken(ct_cols_cl, amount = 0.5), names(ct_cols_cl))
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+# Keep call-out labels in their original order but at least `gap` apart, within [lo, hi]
+spread_labels <- function(x, gap, lo = 2, hi = 98) {
+    n <- length(x); if (n == 0) return(x)
+    y <- pmin(pmax(x, lo), hi)
+    for (i in seq_len(n)[-1]) y[i] <- max(y[i], y[i - 1] + gap)
+    if (y[n] > hi) {
+        y[n] <- hi
+        for (i in rev(seq_len(n - 1))) y[i] <- min(y[i], y[i + 1] - gap)
+    }
+    y
+}
+
+rasterise_cl <- function(layer) {
+    if (requireNamespace("ggrastr", quietly = TRUE)) ggrastr::rasterise(layer, dpi = raster_dpi_cl) else layer
+}
+if (!requireNamespace("ggrastr", quietly = TRUE))
+    warning("ggrastr not installed -> points stay vector. install.packages('ggrastr') to rasterise.")
+
+# ── Data: every cell with UMAP coordinates, clone and cell type ──────────────
+meta_cl <- combined_dna_pro@meta.data %>% mutate(cell = rownames(.))
+emb_cl  <- as.data.frame(Embeddings(combined_dna_pro, "umap")[meta_cl$cell, 1:2])
+colnames(emb_cl) <- c("UMAP_1", "UMAP_2")      # Seurat v4 = UMAP_1, v5 = umap_1 -> normalise
+meta_cl <- bind_cols(meta_cl, emb_cl) %>%
+    mutate(Celltype_cl = factor(as.character(Celltype_revised_refined), levels = names(ct_cols_cl)))
+
+x_lim_cl <- range(meta_cl$UMAP_1)
+y_lim_cl <- range(meta_cl$UMAP_2)
+
+# Legend geometry: one column = umap_w_cl / legend_ncol_cl inches. The text size is reduced
+# if the longest cell-type name would otherwise run into the next column or past the edge.
+col_w_cl  <- umap_w_cl / legend_ncol_cl
+mark_x_cl <- 0.09 / col_w_cl                    # marker centre, in column units
+text_x_cl <- 0.20 / col_w_cl                    # text start, in column units
+name_w_cl <- local({                            # widest name at 10 pt, in inches
+    f <- tempfile(fileext = ".pdf")
+    if (isTRUE(capabilities("cairo"))) grDevices::cairo_pdf(f) else grDevices::pdf(NULL)
+    on.exit({ grDevices::dev.off(); unlink(f) })
+    grid::pushViewport(grid::viewport(gp = grid::gpar(fontsize = 10)))
+    max(vapply(names(ct_cols_cl), function(l)
+        grid::convertWidth(grid::stringWidth(l), "inches", valueOnly = TRUE), 0))
+})
+leg_pt_cl <- min(legend_text_pt_cl, 10 * (col_w_cl - 0.20 - 0.04) / name_w_cl)
+message("Legend text size: ", round(leg_pt_cl, 1), " pt")
+
+save_dir <- "/project/meadlab/shared/02__Projects/02b__Tapestri/results/figures"
+dir.create(save_dir, recursive = TRUE, showWarnings = FALSE)
+
+# ── One image per clone: UMAP + stacked bar + its own legend ─────────────────
+for (pt in names(clone_figs)) {
+    d <- meta_cl %>% filter(Donor == pt, !is.na(Clone), Clone != "", !is.na(Celltype_cl))
+    if (nrow(d) == 0) { message(pt, ": no cells with a clone assignment - skipped"); next }
+
+    # Clone order: WT first, then by size; small clones pooled as "Other"
+    clone_n <- d %>% dplyr::count(Clone, sort = TRUE)
+    big     <- clone_n$Clone[clone_n$n >= min_clone_cells_cl]
+    d$Clone_plot <- ifelse(d$Clone %in% big, d$Clone, "Other")
+    lv <- c(intersect("WT", big), setdiff(big, "WT"), if (any(d$Clone_plot == "Other")) "Other")
+    d$Clone_plot <- factor(d$Clone_plot, levels = lv)
+
+    # Lineage composition per clone
+    comp <- d %>%
+        dplyr::count(Clone_plot, Celltype_cl) %>%
+        group_by(Clone_plot) %>%
+        mutate(n_clone = sum(n), pct = 100 * n / n_clone) %>%
+        ungroup()
+    write.csv(comp, file.path(save_dir, paste0(clone_figs[[pt]], "_", pt, "_clone_lineage_composition.csv")),
+              row.names = FALSE)
+    cat("\n====", pt, "(", clone_figs[[pt]], "): cells per clone ====\n")
+    print(as.data.frame(comp %>% distinct(Clone_plot, n_clone)))
+
+    umap_panels <- list(); bar_panels <- list(); leg_panels <- list(); leg_rows <- list()
+    for (cl in lv) {
+        set.seed(123)
+        fg <- d %>% filter(Clone_plot == cl)
+        fg <- fg[sample(nrow(fg)), , drop = FALSE]
+        ct_in <- names(ct_cols_cl)[names(ct_cols_cl) %in% unique(as.character(fg$Celltype_cl))]
+
+        # UMAP: only this clone's cells, coloured by cell type; everything else grey
+        umap_panels[[cl]] <- ggplot() +
+            rasterise_cl(geom_point(data = meta_cl, aes(UMAP_1, UMAP_2),
+                                    colour = "grey90", size = 0.6, stroke = 0)) +
+            rasterise_cl(geom_point(data = fg, aes(UMAP_1, UMAP_2, fill = Celltype_cl, colour = Celltype_cl),
+                                    shape = 21, size = 2, stroke = 0.4)) +
+            scale_fill_manual(values = ct_cols_cl, guide = "none") +
+            scale_colour_manual(values = ct_cols_cl_dark, guide = "none") +
+            coord_cartesian(xlim = x_lim_cl, ylim = y_lim_cl) +
+            theme_void(base_size = 12) +
+            theme(aspect.ratio  = umap_aspect_cl,
+                  plot.margin   = margin(0, 0, 0, 0))
+
+        # Legend (above the UMAP, exactly as wide as the UMAP and the bar): only the cell
+        # types present in this clone, filled row by row and centred
+        n_ct   <- length(ct_in)
+        nc_leg <- min(legend_ncol_cl, n_ct)
+        leg_df <- data.frame(ct  = factor(ct_in, levels = ct_in),
+                             col = (seq_len(n_ct) - 1) %% nc_leg + (legend_ncol_cl - nc_leg) / 2,
+                             row = (seq_len(n_ct) - 1) %/% nc_leg)
+        leg_rows[[cl]] <- max(leg_df$row) + 1
+        leg_panels[[cl]] <- ggplot(leg_df) +
+            geom_point(aes(col + mark_x_cl, -row, fill = ct, colour = ct),
+                       shape = 21, size = 2.6, stroke = 0.4) +
+            geom_text(aes(col + text_x_cl, -row, label = ct), hjust = 0,
+                      size = leg_pt_cl / .pt, colour = "black") +
+            scale_fill_manual(values = ct_cols_cl, guide = "none") +
+            scale_colour_manual(values = ct_cols_cl_dark, guide = "none") +
+            scale_x_continuous(limits = c(0, legend_ncol_cl), expand = c(0, 0)) +
+            scale_y_continuous(limits = c(-leg_rows[[cl]], 0.5), expand = c(0, 0)) +   # half-row gap below
+            theme_void() +
+            theme(plot.margin = margin(0, 0, 0, 0))
+
+        # Horizontal stacked bar under the UMAP.
+        #  - segments >= inside_cut_cl %: label written inside the segment
+        #  - smaller segments: a row of call-outs below the bar, joined by an elbow leader line
+        cc <- comp %>%
+            filter(Clone_plot == cl) %>%
+            arrange(Celltype_cl) %>%
+            mutate(xmax = cumsum(pct), xmin = xmax - pct, x_mid = (xmin + xmax) / 2,
+                   label = sprintf("%.0f%%", pct),
+                   fill_hex = unname(ct_cols_cl[as.character(Celltype_cl)]),
+                   txt_col  = ifelse(colSums(col2rgb(fill_hex) * c(0.299, 0.587, 0.114)) / 255 < 0.55,
+                                     "white", "black"))
+        lab_in  <- cc %>% filter(pct >= inside_cut_cl)
+        lab_out <- cc %>% filter(pct >= min_pct_label_cl, pct < inside_cut_cl) %>% arrange(x_mid)
+        lab_out$x_lab <- spread_labels(lab_out$x_mid, gap = label_gap_cl)
+
+        bar_panels[[cl]] <- ggplot() +
+            geom_rect(data = cc, aes(xmin = xmin, xmax = xmax, ymin = 0.7, ymax = 1.3, fill = Celltype_cl),
+                      colour = "white", linewidth = 0.3) +
+            geom_text(data = lab_in, aes(x = x_mid, y = 1, label = label),
+                      colour = lab_in$txt_col, size = bar_text_in_cl, fontface = "bold") +
+            geom_segment(data = lab_out, aes(x = x_mid, xend = x_mid, y = 0.7, yend = 0.58),
+                         colour = "grey40", linewidth = 0.3) +
+            geom_segment(data = lab_out, aes(x = x_mid, xend = x_lab, y = 0.58, yend = 0.40),
+                         colour = "grey40", linewidth = 0.3) +
+            geom_text(data = lab_out, aes(x = x_lab, y = 0.36, label = label, colour = Celltype_cl),
+                      size = bar_text_out_cl, vjust = 1, fontface = "bold") +
+            scale_fill_manual(values = ct_cols_cl, guide = "none") +
+            scale_colour_manual(values = ct_cols_cl_dark, guide = "none") +
+            scale_x_continuous(limits = c(-3, 103), expand = c(0, 0)) +
+            scale_y_continuous(limits = c(0.05, 1.35), expand = c(0, 0)) +
+            coord_cartesian(clip = "off") +
+            theme_void(base_size = 10) +
+            theme(plot.margin = margin(0, 0, 0, 0))
+    }
+
+    # ---- One image per clone: legend on top, UMAP, stacked bar at the bottom ----------------
+    # All three panels have the same width (umap_w_cl), fixed in inches: the UMAP and bar are
+    # the same size in every image and the UMAP keeps its ratio. Only the legend height
+    # changes with the number of cell types. No title: the clone is in the file name.
+    w_cl <- umap_w_cl + 0.3
+    for (i in seq_along(lv)) {
+        cl    <- lv[i]
+        leg_h <- (leg_rows[[cl]] + 0.5) * legend_row_h_cl
+        p_cl <- wrap_plots(leg_panels[[cl]], umap_panels[[cl]], bar_panels[[cl]], ncol = 1) +
+            plot_layout(widths  = unit(umap_w_cl, "in"),
+                        heights = unit(c(leg_h, umap_h_cl, bar_h_cl), "in"))
+        print(p_cl)
+        h_cl <- leg_h + umap_h_cl + bar_h_cl + 0.3
+        tag  <- gsub("[^A-Za-z0-9]+", "_", cl)
+        f    <- file.path(save_dir, sprintf("%s_%s_clone%02d_%s", clone_figs[[pt]], pt, i, tag))
+        ggsave(paste0(f, ".pdf"), p_cl, width = w_cl, height = h_cl, device = cairo_pdf)
+        ggsave(paste0(f, ".png"), p_cl, width = w_cl, height = h_cl, dpi = 300, bg = "white")
+    }
+}
+```

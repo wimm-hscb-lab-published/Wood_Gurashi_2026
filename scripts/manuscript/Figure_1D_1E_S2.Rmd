@@ -1,0 +1,3578 @@
+---
+title: "Figure 1D, 1E and S2"
+output: 
+  rmdformats::robobook:
+    lightbox: true
+    fig_caption: true
+---
+
+# 1. Setup
+
+## - Setting work directories
+
+Defining work directory within rmarkdown chunk
+
+```{r setup, include=TRUE}
+local_wd_folder = dirname(dirname(dirname(rstudioapi::getSourceEditorContext()$path)))
+knitr::opts_knit$set(root.dir = local_wd_folder)
+```
+
+```{r}
+setwd(local_wd_folder)
+```
+
+## - Setting seed
+
+This step ensures reproducibility in randomized processes
+
+```{r}
+set.seed(seed = 123, kind = "Mersenne-Twister", normal.kind = "Inversion")
+```
+
+## - Options
+
+```{r}
+options(Seurat.object.assay.version = 'v3')
+options(future.globals.maxSize= 891289600*200)
+```
+
+## - Loading packages
+
+```{r}
+reticulate::use_condaenv('/project/meadlab/kgurashi/miniconda3/envs/sceasy')
+```
+
+```{r}
+library(Seurat)
+library(future)
+plan("multisession", workers = 10)
+library(ggplot2)
+library(dplyr)
+library(harmony)
+```
+
+## - Loading palettes
+
+```{r}
+# Load additional colour palette packages
+library(unikn, quietly = TRUE)
+library(RColorBrewer, quietly = TRUE)
+library(yarrr, quietly = TRUE)
+library(scales, quietly = TRUE)
+library(ggsci, quietly = TRUE)
+
+# Define a set of custom color palettes from the unikn package
+mix_1 <- usecol(pal = c(Karpfenblau, "white", Peach), n = 15)
+mix_2 <- usecol(pal = c(rev(pal_seeblau), "white", pal_pinky))
+mix_3 <- usecol(pal = c(rev(pal_bordeaux), "white", pal_petrol), n = 15)
+
+# Display the custom palettes
+seecol(list(mix_1, mix_2, mix_3), col_brd = "white", lwd_brd = 4, title = "Comparing palettes mixed from unikn colors", pal_names = c("mix_1", "mix_2", "mix_3"))
+
+# Define a second set of custom palettes from the RColorBrewer and yarrr packages
+brew_mix <- usecol(c(rev(brewer.pal(n = 4, name = "Reds")), "white", brewer.pal(n = 4, name = "Blues")), n = 13)
+brew_ext <- usecol(brewer.pal(n = 11, name = "Spectral"), n = 12)
+yarrr_mix <- usecol(c(piratepal("nemo"), piratepal("bugs")))
+yarrr_mod <- usecol(c(piratepal("ipod")), n = 9)
+
+gradient_exp <- rev(c('#710D10', '#A21317', brew_mix[1:8], '#E9EBEF'))
+
+# Display the second set of custom palettes
+seecol(pal = list(brew_mix, brew_ext, yarrr_mix, yarrr_mod), col_brd = "white", lwd_brd = 2, title = "Using usecol() and seecol() to mix and modify palettes", pal_names = c("brew_mix", "brew_ext", "yarrr_mix", "yarrr_mod"))
+
+# Define additional custom palettes from the scales package
+natjournals_palette <- pal_npg("nrc")(10)
+```
+
+# 2. Loading integrated protein single cell object
+
+```{r}
+OUT_MERGED <- file.path(local_wd_folder, 'results/integrated/Protein_base_embedding.rds')
+combined <- qs::qread(OUT_MERGED)
+```
+
+# 3. Add metadata
+
+```{r}
+# ============================================================
+# Patient-level metadata -> combined (standalone)
+# ============================================================
+patient_meta <- data.frame(
+    Donor = c(
+        "PT01", "PT02", "PT03", "PT04", "PT05",
+        "PT06", "PT07", "PT08", "PT09", "PT10",
+        "PT11", "PT12", "PT13", "PT14", "PT15",
+        "PT16", "PT17", "PT18", "PT19", "PT20"
+    ),
+    IPSS_M = c(
+        "N/A", "Very High", "Very High", "Very Low", "N/A",
+        "Very High", "N/A", "High", "Very High", "Very High",
+        "Very Low", "Very High", "Very High", "Moderate Low", "Very Low",
+        "Low", "Low", "Moderate Low", "N/A", "N/A"
+    ),
+    WHO = c(
+        "Mono Allelic", "Bi Allelic", "Bi Allelic", "Mono Allelic", "Bi Allelic",
+        "Bi Allelic", "Bi Allelic", "Mono Allelic", "Bi Allelic", "Bi Allelic",
+        "Mono Allelic", "Bi Allelic", "Bi Allelic", "Mono Allelic", "Mono Allelic",
+        "Mono Allelic", "Mono Allelic", "Mono Allelic", "Mono Allelic", "Mono Allelic"
+    ),
+    ICC = c(
+        "Multi Hit", "Multi Hit", "Multi Hit", "Single Hit", "Multi Hit",
+        "Multi Hit", "Multi Hit", "Multi Hit", "Multi Hit", "Multi Hit",
+        "Single Hit", "Multi Hit", "Multi Hit", "Multi Hit", "Single Hit",
+        "Single Hit", "Single Hit", "Single Hit", "Single Hit", "Single Hit"
+    ),
+    CK = c(
+        "Yes", "Yes", "Yes", "No", "Yes",
+        "Yes", "Yes", "Yes", "Yes", "Yes",
+        "No", "Yes", "Yes", "Yes", "No",
+        "No", "No", "No", "No", "No"
+    ),
+    Cytogenetics = c(
+        "Abnormal", "Abnormal", "Abnormal", "Normal", "Abnormal",
+        "Abnormal", "Abnormal", "Abnormal", "Abnormal", "Abnormal",
+        "Abnormal", "Abnormal", "Abnormal", "Abnormal", "Normal",
+        "Abnormal", "Normal", "Not done", "Normal", "Normal"
+    ),
+    No_TP53_vars_in_bulk = c(
+        1, 2, 1, 1, 1,
+        2, 2, 1, 1, 2,
+        1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1
+    ),
+    No_TP53_vars_in_singlecell = c(
+        1, 2, 1, 1, 1,
+        3, 2, 1, 1, 4,
+        1, 1, 1, 3, 1,
+        1, 2, 1, 2, 3
+    ),
+    stringsAsFactors = FALSE
+)
+
+# ------------------------------------------------------------------
+# Add patient-level metadata to combined
+# ------------------------------------------------------------------
+stopifnot(exists("combined"))
+
+idx <- match(as.character(combined$Donor), patient_meta$Donor)
+
+combined$IPSS_M                     <- patient_meta$IPSS_M[idx]
+combined$WHO                        <- patient_meta$WHO[idx]
+combined$ICC                        <- patient_meta$ICC[idx]
+combined$CK                         <- patient_meta$CK[idx]
+combined$Cytogenetics               <- patient_meta$Cytogenetics[idx]
+combined$No_TP53_vars_in_bulk       <- patient_meta$No_TP53_vars_in_bulk[idx]
+combined$No_TP53_vars_in_singlecell <- patient_meta$No_TP53_vars_in_singlecell[idx]
+
+# Optional check: cells with no matched patient metadata
+table(is.na(combined$IPSS_M))
+```
+
+```{r}
+blast_strat <- c(
+  PT01 = "AML",    PT02 = "MDS-IB", PT03 = "MDS-IB", PT04 = "MDS-LB", PT05 = "AML",
+  PT06 = "MDS-LB", PT07 = "AML",    PT08 = "MDS-IB", PT09 = "MDS-LB", PT10 = "MDS-LB",
+  PT11 = "MDS-LB", PT12 = "MDS-IB", PT13 = "MDS-IB", PT14 = "MDS-LB", PT15 = "MDS-LB",
+  PT16 = "MDS-LB", PT17 = "MDS-LB", PT18 = "MDS-LB", PT19 = "MPN",    PT20 = "cMDS"
+)
+
+combined$Blast_based_stratification <- factor(
+  unname(blast_strat[as.character(combined$Donor)]),
+  levels = c("MDS-LB", "MDS-IB", "AML", "cMDS", "MPN")
+)
+
+# Sanity check: lists any donors that aren't in the lookup
+stopifnot(!anyNA(combined$Blast_based_stratification))
+table(combined$Donor, combined$Blast_based_stratification)
+```
+
+# 4. Loading variants data
+
+```{r}
+# ============================================================
+# Load variants per patient,
+# then align their barcodes to combined's Seurat cell names.
+# ============================================================
+
+library(data.table)
+
+stopifnot(exists("combined"), exists("local_wd_folder"))
+
+# ---- Manifest -------------------------------------------------------------------
+variant_manifest <- data.frame(
+    sample_id = c(
+        "PT01", "PT02", "PT03", "PT04", "PT05", "PT06",
+        "PT07", "PT08", "PT09", "PT10", "PT11", "PT12",
+        "PT13", "PT14", "PT15", "PT16", "PT17", "PT18",
+        "PT15_FU", "PT19", "PT20", "PT20_FU"
+    ),
+    experiment = c(
+        "MDS001", "MDS001", "MDS001", "MDS003", "MDS003", "MDS002",
+        "MDS002", "MDS002", "MDS005", "MDS005", "MDS006", "MDS006",
+        "MDS007", "MDS008", "MDS009", "MDS009", "MDS010", "MDS010",
+        "MDS011", "MDS011", "pMDS001", "pMDS002"
+    ),
+    donor = c(
+        "Donor_C", "Donor_B", "Donor_A", "Donor_B", "Donor_A", "Donor_A",
+        "Donor_C", "Donor_B", "Donor_B", "Donor_A", "Donor_A", "Donor_B",
+        "Donor_A", "Donor_A", "Donor_B", "Donor_A", "Donor_A", "Donor_B",
+        "Donor_A", "Donor_B", "Donor_A", "Donor_A"
+    ),
+    stringsAsFactors = FALSE
+)
+stopifnot(!anyDuplicated(variant_manifest$sample_id))
+
+# ---- Curated variants of interest ------------------------------------------------
+curated_variants <- data.frame(
+    pt_id = c(
+        1L, 2L, 2L, 3L,
+        4L, 4L, 4L, 4L, 4L,
+        5L, 5L,
+        6L, 6L, 6L, 6L,
+        7L, 7L, 7L, 7L, 7L,
+        8L,
+        9L,
+        10L, 10L, 10L, 10L,
+        11L,
+        12L, 12L,
+        13L,
+        14L, 14L, 14L, 14L,
+        15L,
+        16L, 16L, 16L, 16L,
+        17L, 17L, 17L, 17L,
+        18L, 18L, 18L, 18L, 18L,
+        19L, 19L, 19L,
+        20L, 20L, 20L, 20L
+    ),
+    gene = c(
+        "TP53", "TP53", "TP53", "TP53",
+        "ASXL1", "ZRSR2", "TET2", "TET2", "TP53",
+        "TP53", "SETBP1",
+        "TP53", "TP53", "TP53", "SF3B1",
+        "BCORL1", "TP53", "TP53", "SRSF2", "GATA2",
+        "TP53",
+        "TP53",
+        "TP53", "TP53", "TP53", "TP53",
+        "TP53",
+        "TP53", "CEBPA",
+        "TP53",
+        "TP53", "TP53", "TP53", "DNMT3A",
+        "TP53",
+        "U2AF1", "DNMT3A", "TP53", "DNMT3A",
+        "ASXL1", "TP53", "TP53", "BRAF",
+        "TET2", "DNMT3A", "TP53", "DNMT3A", "PHF6",
+        "TP53", "CALR", "TP53",
+        "TP53", "TP53", "TP53", "BCOR"
+    ),
+    cdna = c(
+        "c.524G>A", "c.818G>A", "c.524G>A", "c.746G>C",
+        "c.1934dup", "c.391_392del", "c.5226dup", "c.1648C>T", "c.329G>A",
+        "c.455C>T", "c.1492C>T",
+        "c.378C>A", "c.818G>A", "c.721T>A", "c.1998G>C",
+        "c.2719del", "c.659A>G", "c.610G>T", "c.(286_732)", "c.194_195delAC",
+        "c.434T>A",
+        "c.537T>G",
+        "c.743G>T", "c.775G>T", "c.1040C>T", "c.818G>A",
+        "c.742C>T",
+        "c.817C>T", "c.847_849del",
+        "c.668C>T",
+        "c.742C>T", "c.817C>T", "c.818G>A", "c.2364_2376dup",
+        "c.524G>C",
+        "c.470A>G", "c.2141C>G", "c.824G>T", "c.1668-2A>G",
+        "c.1934dup", "c.632C>T", "c.830G>A", "c.1397G>C",
+        "c.4621C>T", "c.1228G>A", "c.733G>A", "c.1796del", "c.915T>A",
+        "c.427G>A", "c.1099_1150del", "c.451C>T",
+        "c.337T>G", "c.743G>A", "c.742C>T", "c.1261G>A"
+    ),
+    aa_change = c(
+        "R175H", "R273H", "R175H", "R249T",
+        "G646Wfs*12", "E131Kfs*13", "N1743Qfs*10", "R550*", "R110H",
+        "P152L", "R498W",
+        "Y126*", "R273H", "S241T", "K666N",
+        "T907Lfs*18", "Y220C", "E204*", "P96Rfs*148", "H65Rfs*119",
+        "L145Q",
+        "H179Q",
+        "R248L", "D259Y", "A347V", "R273H",
+        "R248W",
+        "R273C", "N283del",
+        "P223L",
+        "R248W", "R273C", "R273H", "Y793Tfs*9",
+        "R175P",
+        "Q157R", "S714C", "C275F", NA,
+        "G646Wfs*12", "T211I", "C277Y", "G466A",
+        "Q1541*", "A410T", "G245S", "E599Gfs*52", "C305*",
+        "V143M", "L367Tfs*46", "P151S",
+        "F113V", "R248Q", "R248W", "G421S"
+    ),
+    stringsAsFactors = FALSE
+)
+
+curated_variants$sample_id <- sprintf("PT%02d", curated_variants$pt_id)
+
+fu_inheritance <- c(PT15_FU = "PT15", PT20_FU = "PT20")
+curated_variants <- rbind(
+    curated_variants,
+    do.call(rbind, lapply(names(fu_inheritance), function(fu) {
+        base <- curated_variants[
+            curated_variants$sample_id == fu_inheritance[[fu]], , drop = FALSE
+        ]
+        base$sample_id <- fu
+        base
+    }))
+)
+rownames(curated_variants) <- NULL
+
+# ---- Path helpers -----------------------------------------------------------------
+variant_dir <- function(experiment, donor) {
+    file.path(
+        local_wd_folder, "results", "per_sample", experiment, donor,
+        "dna_cnv", "variants", "all_variants"
+    )
+}
+variant_matrix_path <- function(experiment, donor) {
+    file.path(variant_dir(experiment, donor), "NGT_all_variants.csv")
+}
+variant_metadata_path <- function(experiment, donor) {
+    file.path(variant_dir(experiment, donor), "variant_metadata_all_variants.csv")
+}
+
+# ---- Matching helpers ---------------------------------------------------------------
+norm_key <- function(x) gsub("[[:space:]]+", "", toupper(trimws(as.character(x))))
+
+norm_protein <- function(x) {
+    x   <- trimws(as.character(x))
+    out <- sub("^.*?p\\.", "", x, perl = TRUE)
+    out <- sub("^p\\.", "", out, perl = TRUE)
+    out[!grepl("p\\.", x, perl = TRUE)] <- NA_character_
+    out[is.na(x) | !nzchar(x) | out %in% c("?", "", "NA")] <- NA_character_
+    norm_key(out)
+}
+
+resolve_curated_ids <- function(meta, curated_sub, sample_id) {
+    gene_col <- grep("^gene$",    colnames(meta), ignore.case = TRUE, value = TRUE)[1]
+    cdna_col <- grep("^cdna$",    colnames(meta), ignore.case = TRUE, value = TRUE)[1]
+    prot_col <- grep("^protein$", colnames(meta), ignore.case = TRUE, value = TRUE)[1]
+
+    if (is.na(gene_col) || is.na(cdna_col)) {
+        stop("Metadata for ", sample_id, " lacks Gene/cDNA columns. Have: ",
+             paste(head(colnames(meta), 40), collapse = ", "))
+    }
+
+    meta_key  <- paste(norm_key(meta[[gene_col]]), norm_key(meta[[cdna_col]]))
+    meta_prot <- if (is.na(prot_col)) rep(NA_character_, nrow(meta))
+                 else norm_protein(meta[[prot_col]])
+
+    do.call(rbind, lapply(seq_len(nrow(curated_sub)), function(i) {
+        key  <- paste(norm_key(curated_sub$gene[i]), norm_key(curated_sub$cdna[i]))
+        hits <- which(meta_key == key)
+
+        if (length(hits) > 1 && !is.na(curated_sub$aa_change[i])) {
+            want    <- norm_key(sub("^p\\.", "", curated_sub$aa_change[i]))
+            refined <- hits[which(meta_prot[hits] == want)]
+            if (length(refined) >= 1) hits <- refined
+        }
+
+        data.frame(
+            sample_id  = sample_id,
+            gene       = curated_sub$gene[i],
+            cdna       = curated_sub$cdna[i],
+            aa_change  = curated_sub$aa_change[i],
+            variant_id = if (length(hits) == 0) NA_character_
+                        else meta[[".variant_id"]][hits[1]],
+            n_hits     = length(hits),
+            stringsAsFactors = FALSE
+        )
+    }))
+}
+
+build_label <- function(gene, cdna, aa_change, variant_id) {
+    parts <- strsplit(variant_id, ":", fixed = TRUE)
+    pos   <- vapply(parts, `[`, character(1), 2)
+    refalt <- strsplit(vapply(parts, `[`, character(1), 3), "/", fixed = TRUE)
+    ref <- vapply(refalt, function(x) if (length(x) >= 1) x[1] else "", character(1))
+    alt <- vapply(refalt, function(x) if (length(x) >= 2) x[2] else "", character(1))
+    aa <- ifelse(is.na(aa_change), "NA", aa_change)
+    paste(gene, cdna, aa, pos, ref, alt, sep = "_")
+}
+
+# Same key format used for aligning DNA to combined:
+# <single-cell barcode> + '__' + <terminal sample tag>
+make_cell_key <- function(cell_names) {
+    key <- sub(
+        "^.*(?:\\.|_)([^._]+)_(PT[0-9]+(?:FU)?)$",
+        "\\1__\\2",
+        cell_names,
+        perl = TRUE
+    )
+    valid <- grepl(
+        "^.*(?:\\.|_)[^._]+_(PT[0-9]+(?:FU)?)$",
+        cell_names,
+        perl = TRUE
+    )
+    key[!valid] <- NA_character_
+    key
+}
+
+align_curated_dna_to_seurat <- function(df, sample_id, sample_id_to_suffix,
+                                        seurat_name_lookup) {
+    suffix   <- sample_id_to_suffix[[sample_id]]
+    dna_keys <- paste0(rownames(df), "__", suffix)
+
+    matched_seurat_names <- unname(seurat_name_lookup[dna_keys])
+    matched_idx <- !is.na(matched_seurat_names)
+
+    new_rownames <- rownames(df)
+    new_rownames[matched_idx] <- matched_seurat_names[matched_idx]
+
+    if (anyDuplicated(new_rownames)) {
+        stop("Duplicate row names created while aligning ", sample_id, " to combined.")
+    }
+
+    rownames(df) <- new_rownames
+    attr(df, "n_matched_to_seurat")   <- sum(matched_idx)
+    attr(df, "n_unmatched_to_seurat") <- sum(!matched_idx)
+    df
+}
+
+# ---- Per-sample load + resolve + targeted read -------------------------------------
+DNA_data_list   <- setNames(vector("list", nrow(variant_manifest)),
+                            variant_manifest$sample_id)
+resolution_list <- list()
+
+for (i in seq_len(nrow(variant_manifest))) {
+    sample_id  <- variant_manifest$sample_id[i]
+    experiment <- variant_manifest$experiment[i]
+    donor      <- variant_manifest$donor[i]
+
+    curated_sub <- curated_variants[curated_variants$sample_id == sample_id, ,
+                                    drop = FALSE]
+    if (nrow(curated_sub) == 0) {
+        message("Skipping ", sample_id, " — no curated variants")
+        next
+    }
+
+    message("Loading ", sample_id, " (", experiment, "/", donor, "), ",
+            nrow(curated_sub), " curated variant(s) ...")
+
+    meta_path <- variant_metadata_path(experiment, donor)
+    if (!file.exists(meta_path)) stop("Metadata not found: ", meta_path)
+
+    meta <- as.data.frame(
+        fread(meta_path, header = TRUE, check.names = FALSE, showProgress = FALSE)
+    )
+    meta[[".variant_id"]] <- as.character(meta[[1]])
+
+    resolved <- resolve_curated_ids(meta, curated_sub, sample_id)
+    resolution_list[[sample_id]] <- resolved
+
+    found_ids <- unique(na.omit(resolved$variant_id))
+    if (length(found_ids) == 0) {
+        warning("No curated variant resolved for ", sample_id)
+        rm(meta); gc(verbose = FALSE)
+        next
+    }
+    rm(meta); gc(verbose = FALSE)
+
+    ngt_path <- variant_matrix_path(experiment, donor)
+    if (!file.exists(ngt_path)) stop("NGT matrix not found: ", ngt_path)
+
+    header <- names(fread(ngt_path, nrows = 0, check.names = FALSE))
+    bc_col <- header[1]
+
+    missing_cols <- setdiff(found_ids, header)
+    if (length(missing_cols) > 0) {
+        stop("Resolved variant ID(s) absent from the NGT header for ",
+             sample_id, ": ", paste(head(missing_cols, 3), collapse = ", "))
+    }
+
+    ngt_dt <- fread(
+        ngt_path, select = c(bc_col, found_ids),
+        header = TRUE, check.names = FALSE, showProgress = FALSE
+    )
+
+    barcodes <- as.character(ngt_dt[[bc_col]])
+    ngt_dt[, (bc_col) := NULL]
+
+    ngt <- as.matrix(ngt_dt)
+    storage.mode(ngt) <- "integer"
+    rownames(ngt) <- barcodes
+
+    lab <- resolved[!is.na(resolved$variant_id), , drop = FALSE]
+    lab$label <- build_label(lab$gene, lab$cdna, lab$aa_change, lab$variant_id)
+
+    colnames(ngt) <- make.unique(
+        lab$label[match(colnames(ngt), lab$variant_id)], sep = "."
+    )
+
+    DNA_data_list[[sample_id]] <- as.data.frame(ngt, check.names = FALSE)
+
+    rm(ngt_dt, ngt)
+    gc(verbose = FALSE)
+}
+
+DNA_data_list <- Filter(Negate(is.null), DNA_data_list)
+
+# ---- Resolution report --------------------------------------------------------------
+resolution_summary <- do.call(rbind, unname(resolution_list))
+rownames(resolution_summary) <- NULL
+
+unresolved <- resolution_summary[is.na(resolution_summary$variant_id), , drop = FALSE]
+if (nrow(unresolved) > 0) {
+    cat("Unresolved (", nrow(unresolved), ") — likely non-standard HGVS or ",
+        "homopolymer left-alignment mismatch:\n", sep = "")
+    print(unresolved[, c("sample_id", "gene", "cdna", "aa_change")], row.names = FALSE)
+}
+
+ambiguous <- resolution_summary[resolution_summary$n_hits > 1, , drop = FALSE]
+if (nrow(ambiguous) > 0) {
+    cat("\nAmbiguous — several coordinate IDs shared one gene+cDNA:\n")
+    print(ambiguous[, c("sample_id", "gene", "cdna", "aa_change", "n_hits")],
+          row.names = FALSE)
+}
+
+cat("\nLoaded matrices (pre-alignment):\n")
+print(data.frame(
+    Sample     = names(DNA_data_list),
+    n_cells    = vapply(DNA_data_list, nrow, integer(1)),
+    n_variants = vapply(DNA_data_list, ncol, integer(1)),
+    row.names  = NULL
+), row.names = FALSE)
+
+# ---- Align every matrix's barcodes to combined ---------------------------------------
+sample_id_to_suffix <- setNames(
+    gsub("_FU$", "FU", names(DNA_data_list)),
+    names(DNA_data_list)
+)
+
+seurat_cells <- colnames(combined)
+seurat_keys  <- make_cell_key(seurat_cells)
+
+if (anyNA(seurat_keys)) {
+    stop("Could not parse ", sum(is.na(seurat_keys)), " Seurat cell names.")
+}
+if (anyDuplicated(seurat_keys)) {
+    stop("Duplicated Seurat barcode/sample keys detected.")
+}
+
+seurat_name_lookup <- setNames(seurat_cells, seurat_keys)
+
+DNA_data_list <- setNames(
+    lapply(names(DNA_data_list), function(sample_id) {
+        align_curated_dna_to_seurat(
+            DNA_data_list[[sample_id]], sample_id,
+            sample_id_to_suffix, seurat_name_lookup
+        )
+    }),
+    names(DNA_data_list)
+)
+
+for (sample_id in names(DNA_data_list)) {
+    assign(paste0("DNA_", sample_id), DNA_data_list[[sample_id]], envir = .GlobalEnv)
+}
+
+# ---- Alignment report -----------------------------------------------------------------
+alignment_summary <- do.call(rbind, lapply(names(DNA_data_list), function(sample_id) {
+    df <- DNA_data_list[[sample_id]]
+    data.frame(
+        sample_id   = sample_id,
+        n_cells     = nrow(df),
+        n_matched   = attr(df, "n_matched_to_seurat"),
+        n_unmatched = attr(df, "n_unmatched_to_seurat"),
+        stringsAsFactors = FALSE
+    )
+}))
+
+print(alignment_summary, row.names = FALSE)
+cat("\nTotal matched across all samples:", sum(alignment_summary$n_matched),
+    "/", sum(alignment_summary$n_cells), "\n")
+```
+
+```{r}
+# ============================================================
+# Drop unmatched cells from each curated DNA matrix, then add
+# the variant genotype columns as metadata on `combined`.
+# ============================================================
+# Only cells present in `combined` can be attached as metadata, so unmatched
+# rows (attr n_unmatched_to_seurat) are dropped per sample first. Columns are
+# added by cell name via combined@meta.data[rownames(df), col] <- df[[col]],
+# so cells absent from a given sample's matrix keep NA rather than getting
+# overwritten with something spurious.
+
+stopifnot(exists("DNA_data_list"), exists("combined"))
+
+# ---- 1. Drop unmatched rows from every sample's matrix -----------------------
+DNA_data_list_matched <- lapply(names(DNA_data_list), function(sample_id) {
+    df <- DNA_data_list[[sample_id]]
+    matched <- rownames(df) %in% colnames(combined)
+
+    n_before <- nrow(df)
+    df <- df[matched, , drop = FALSE]
+
+    message(sample_id, ": kept ", nrow(df), " / ", n_before,
+            " cells (dropped ", n_before - nrow(df), " unmatched)")
+
+    df
+})
+names(DNA_data_list_matched) <- names(DNA_data_list)
+
+DNA_data_list <- DNA_data_list_matched
+rm(DNA_data_list_matched)
+
+for (sample_id in names(DNA_data_list)) {
+    assign(paste0("DNA_", sample_id), DNA_data_list[[sample_id]], envir = .GlobalEnv)
+}
+
+# ---- 2. Combine matched cells across samples into one variant matrix --------
+# Column union across samples, since not every patient carries every curated
+# variant; missing genotypes default to 0 (WT/no-call), matching the earlier
+# SNV-matrix convention (`x[is.na(x)] <- 0`).
+all_variant_cols <- unique(unlist(lapply(DNA_data_list, colnames), use.names = FALSE))
+
+DNA_variants_aligned <- lapply(DNA_data_list, function(df) {
+    missing_cols <- setdiff(all_variant_cols, colnames(df))
+    for (col_name in missing_cols) df[[col_name]] <- 0L
+    df[, all_variant_cols, drop = FALSE]
+})
+
+DNA_variants_combined <- do.call(rbind, unname(DNA_variants_aligned))
+
+if (anyDuplicated(rownames(DNA_variants_combined))) {
+    stop("Duplicate cell names across samples after alignment — check for ",
+         "cells matched in more than one sample's matrix.")
+}
+
+cat("\nCombined variant matrix:", nrow(DNA_variants_combined), "cells x",
+    ncol(DNA_variants_combined), "variants\n")
+
+# ---- 3. Attach as metadata on combined ---------------------------------------
+# Cells not present in DNA_variants_combined (no curated variant data, or
+# excluded earlier) are left as NA in combined@meta.data for these columns.
+for (col_name in all_variant_cols) {
+    combined@meta.data[[col_name]] <- NA_integer_
+    combined@meta.data[rownames(DNA_variants_combined), col_name] <-
+        DNA_variants_combined[[col_name]]
+}
+
+cat("\nAdded", length(all_variant_cols), "variant column(s) to combined metadata:\n")
+print(all_variant_cols)
+
+cat("\nCells with at least one curated variant genotype available:",
+    sum(colnames(combined) %in% rownames(DNA_variants_combined)),
+    "/", ncol(combined), "\n")
+```
+
+```{r}
+# ============================================================
+# TP53 status per cell, derived from curated TP53 variant genotypes
+# ============================================================
+# TP53_ columns are the curated TP53 variant genotypes just attached to
+# combined@meta.data (build_label() prefixes every TP53 variant with
+# "TP53_"). Only the columns belonging to a cell's own sample are non-NA
+# for that cell — every other sample's TP53 columns stay NA, since that
+# sample's matrix never had a row for this cell — so classification is done
+# per cell over whichever TP53_ columns are actually populated for it.
+#
+# Priority when a cell has more than one TP53 variant: MUT > nGT > WT.
+# A single called mutant genotype (1/2) makes the cell MUT even if another
+# curated TP53 site is a no-call (3); nGT is reserved for cells where every
+# curated TP53 site failed to genotype.
+
+tp53_cols <- grep("^TP53_", colnames(combined@meta.data), value = TRUE)
+
+if (length(tp53_cols) == 0) {
+    stop("No TP53_ variant columns found in combined@meta.data. ",
+         "Run the variant-metadata-attachment step first.")
+}
+
+cat("TP53 variant columns used:\n")
+print(tp53_cols)
+
+tp53_mat <- as.matrix(combined@meta.data[, tp53_cols, drop = FALSE])
+
+has_data <- rowSums(!is.na(tp53_mat)) > 0
+has_mut  <- apply(tp53_mat, 1, function(x) any(x %in% c(1, 2), na.rm = TRUE))
+has_ngt  <- apply(tp53_mat, 1, function(x) any(x == 3, na.rm = TRUE))
+all_wt   <- apply(tp53_mat, 1, function(x) {
+    nx <- x[!is.na(x)]
+    length(nx) > 0 && all(nx == 0)
+})
+
+combined$TP53 <- NA_character_
+combined$TP53[has_data & has_mut]                 <- "MUT"
+combined$TP53[has_data & !has_mut & has_ngt]       <- "nGT"
+combined$TP53[has_data & !has_mut & !has_ngt & all_wt] <- "WT"
+
+cat("\nTP53 status:\n")
+print(table(combined$TP53, useNA = "ifany"))
+```
+
+# 5. Loading clonal and CNA data
+
+```{r}
+# ============================================================
+# Load per-sample CNA/structural-variant data and attach to combined
+# — combined is never subset; unmatched cells simply get NA
+# ============================================================
+
+# ---- Manifest -----------------------------------------------------------------
+dna_manifest <- data.frame(
+    sample_id  = c(
+        "PT01", "PT02", "PT03", "PT04", "PT05", "PT06",
+        "PT07", "PT08", "PT09", "PT10", "PT11", "PT12",
+        "PT13", "PT14", "PT15", "PT16", "PT17", "PT18",
+        "PT15_FU", "PT19", "PT20", "PT20_FU"
+    ),
+    experiment = c(
+        "MDS001", "MDS001", "MDS001", "MDS003", "MDS003", "MDS002",
+        "MDS002", "MDS002", "MDS005", "MDS005", "MDS006", "MDS006",
+        "MDS007", "MDS008", "MDS009", "MDS009", "MDS010", "MDS010",
+        "MDS011", "MDS011", "pMDS001", "pMDS002"
+    ),
+    donor = c(
+        "Donor_C", "Donor_B", "Donor_A", "Donor_B", "Donor_A", "Donor_A",
+        "Donor_C", "Donor_B", "Donor_B", "Donor_A", "Donor_A", "Donor_B",
+        "Donor_A", "Donor_A", "Donor_B", "Donor_A", "Donor_A", "Donor_B",
+        "Donor_A", "Donor_B", "Donor_A", "Donor_A"
+    ),
+    stringsAsFactors = FALSE
+)
+
+# Barcode suffix has no underscore for the two follow-up samples
+# (PT15_FU -> PT15FU, PT20_FU -> PT20FU); every other sample's suffix
+# equals its sample_id.
+dna_manifest$suffix <- gsub("_FU$", "FU", dna_manifest$sample_id)
+
+stopifnot(!anyDuplicated(dna_manifest$sample_id))
+stopifnot(exists("combined"))
+
+# ---- 1. Load per-sample aberrancy tables, rename barcodes, merge --------------
+read_dna_data <- function(experiment, donor) {
+    read.csv(
+        file.path(
+            local_wd_folder, "results", "per_sample", experiment, donor,
+            "dna_cnv", "matrices", "All_aberrancies.csv"
+        ),
+        header    = TRUE,
+        row.names = "NGT"
+    )
+}
+
+# Handles both raw barcodes and the previously added PT_IDxx.<barcode>_PTxx form.
+rename_dna_cell_barcodes <- function(dna_df, sample_id, suffix) {
+    barcode <- rownames(dna_df)
+    if (is.null(barcode)) stop("DNA data frame has no row names.")
+
+    barcode <- sub("^PT_ID[0-9]+(?:_FU)?\\.", "", barcode)
+    barcode <- sub("^PT[0-9]+(?:_FU)?\\.PT[0-9]+(?:_FU)?_", "", barcode)
+    barcode <- sub("_(PT[0-9]+(?:FU)?)$", "", barcode)
+
+    new_barcodes <- paste0(sample_id, ".", sample_id, "_", barcode, "_", suffix)
+
+    if (anyDuplicated(new_barcodes)) {
+        stop("Duplicate DNA barcodes detected after renaming for ", sample_id)
+    }
+
+    rownames(dna_df) <- new_barcodes
+    dna_df
+}
+
+dna_samples <- setNames(
+    lapply(seq_len(nrow(dna_manifest)), function(i) {
+        df <- read_dna_data(dna_manifest$experiment[i], dna_manifest$donor[i])
+        rename_dna_cell_barcodes(
+            df, dna_manifest$sample_id[i], dna_manifest$suffix[i]
+        )
+    }),
+    dna_manifest$sample_id
+)
+
+head(rownames(dna_samples[["PT01"]]))
+# PT01.PT01_AACAATGCACCGTACGGA_PT01
+
+# ---- Align columns across samples and merge -----------------------------------
+all_dna_columns <- unique(unlist(lapply(dna_samples, colnames), use.names = FALSE))
+all_dna_columns <- c("label", setdiff(all_dna_columns, "label"))  # "label" first
+
+dna_samples_aligned <- lapply(dna_samples, function(df) {
+    missing_columns <- setdiff(all_dna_columns, colnames(df))
+    for (column_name in missing_columns) df[[column_name]] <- NA
+    df[, all_dna_columns, drop = FALSE]
+})
+
+all_cell_barcodes <- unlist(lapply(dna_samples_aligned, rownames), use.names = FALSE)
+if (anyDuplicated(all_cell_barcodes)) {
+    stop("Duplicated DNA cell barcodes detected after alignment: ",
+         paste(unique(all_cell_barcodes[duplicated(all_cell_barcodes)]), collapse = ", "))
+}
+
+# unname() prevents the sample_id from being added as a row-name prefix.
+DNA_combined <- do.call(rbind, unname(dna_samples_aligned))
+
+# "label" -> "Clone" throughout.
+colnames(DNA_combined)[colnames(DNA_combined) == "label"] <- "Clone"
+
+NON_WT_cells <- rownames(DNA_combined)[
+    !is.na(DNA_combined$Clone) & DNA_combined$Clone != "WT"
+]
+
+# ---- 2. Chromosome-aware column ordering (for the CNA/structural-variant block) ----
+chr_rank <- function(x) {
+    chr <- sub("^chr([0-9]+|X|Y).*$", "\\1", x)
+    out <- rep(NA_real_, length(chr))
+    out[chr %in% as.character(1:22)] <- as.numeric(chr[chr %in% as.character(1:22)])
+    out[chr == "X"] <- 23
+    out[chr == "Y"] <- 24
+    out
+}
+
+chr_name <- function(x) sub("^chr([0-9]+|X|Y).*$", "\\1", x)
+
+cn <- colnames(DNA_combined)
+meta_cols <- intersect(c("Clone", "sample_id"), cn)
+
+whole_chr <- grep("^chr([0-9]+|X|Y)$", cn, value = TRUE)
+arms      <- grep("^chr([0-9]+|X|Y)(p|q)$", cn, value = TRUE)
+# Point-mutation columns are excluded entirely — genotypes already exist on
+# `combined` from the curated-variant workflow, so only Clone + CNA/arm
+# columns are carried forward from here.
+
+chroms_present <- unique(chr_name(c(whole_chr, arms)))
+chroms_present <- chroms_present[order(chr_rank(paste0("chr", chroms_present)))]
+
+ordered_cols <- meta_cols
+for (ch in chroms_present) {
+    this_chr <- paste0("chr", ch)
+
+    wc <- whole_chr[whole_chr == this_chr]
+
+    this_arms <- arms[grepl(paste0("^", this_chr, "(p|q)$"), arms)]
+    this_arms <- this_arms[order(sub(paste0("^", this_chr, "(p|q)$"), "\\1", this_arms))]
+
+    ordered_cols <- c(ordered_cols, wc, this_arms)
+}
+
+# ---- 3. Keep Clone + CNA/structural-variant columns only -----------------------
+cna_feature_cols <- c(whole_chr, arms)
+cna_ordered_cols <- ordered_cols[ordered_cols %in% c(meta_cols, cna_feature_cols)]
+
+all_aberr_cna_df <- DNA_combined[, cna_ordered_cols, drop = FALSE]
+
+# A missing CNA call means no aberrancy was recorded for that region.
+all_aberr_cna_df[, cna_feature_cols] <- lapply(
+    all_aberr_cna_df[, cna_feature_cols, drop = FALSE],
+    function(x) { x[is.na(x)] <- "WT"; x }
+)
+
+DNA_combined_CNV <- all_aberr_cna_df
+
+dim(DNA_combined_CNV)
+head(colnames(DNA_combined_CNV))
+
+# ---- 4. Infer whole-chromosome events from matching p/q arm states, ------------
+#         then reorder: metadata, whole chromosome, p arm, q arm
+arm_cols  <- grep("^chr([0-9]+|X|Y)(p|q)$", colnames(all_aberr_cna_df), value = TRUE)
+chr_names <- unique(sub("^(chr[0-9]+|chrX|chrY)(p|q)$", "\\1", arm_cols))
+
+for (ch in chr_names) {
+    p_col <- paste0(ch, "p")
+    q_col <- paste0(ch, "q")
+
+    if (!p_col %in% colnames(all_aberr_cna_df) ||
+        !q_col %in% colnames(all_aberr_cna_df)) next
+    if (ch %in% colnames(all_aberr_cna_df)) next  # don't overwrite an existing column
+
+    p_vals <- as.character(all_aberr_cna_df[[p_col]])
+    q_vals <- as.character(all_aberr_cna_df[[q_col]])
+
+    whole_chr_state <- rep("WT", nrow(all_aberr_cna_df))
+    whole_chr_state[p_vals == "Del"   & q_vals == "Del"]   <- "Monosomy"
+    whole_chr_state[p_vals == "Amp"   & q_vals == "Amp"]   <- "Trisomy"
+    whole_chr_state[p_vals == "cnLOH" & q_vals == "cnLOH"] <- "cnLOH"
+
+    if (any(whole_chr_state != "WT")) {
+        all_aberr_cna_df[[ch]] <- whole_chr_state
+        message("Created ", ch, ": ",
+                sum(whole_chr_state == "Monosomy"), " Monosomy, ",
+                sum(whole_chr_state == "Trisomy"), " Trisomy, ",
+                sum(whole_chr_state == "cnLOH"), " cnLOH")
+    }
+}
+
+cn <- colnames(all_aberr_cna_df)
+meta_cols <- intersect(c("Clone", "sample_id"), cn)
+
+whole_chr_cols <- grep("^chr([0-9]+|X|Y)$", cn, value = TRUE)
+arm_cols       <- grep("^chr([0-9]+|X|Y)(p|q)$", cn, value = TRUE)
+
+chromosomes <- unique(sub("^chr([0-9]+|X|Y).*$", "\\1", c(whole_chr_cols, arm_cols)))
+chromosomes <- chromosomes[order(chr_rank(paste0("chr", chromosomes)))]
+
+ordered_cna_cols <- meta_cols
+for (ch in chromosomes) {
+    chrom <- paste0("chr", ch)
+    ordered_cna_cols <- c(
+        ordered_cna_cols,
+        intersect(chrom, whole_chr_cols),
+        intersect(paste0(chrom, "p"), arm_cols),
+        intersect(paste0(chrom, "q"), arm_cols)
+    )
+}
+
+all_aberr_cna_df <- all_aberr_cna_df[, ordered_cna_cols, drop = FALSE]
+
+# ---- 5. Align to combined's Seurat cell names ----------------------------------
+# Key: <single-cell barcode> + <terminal sample tag>, e.g.
+# PT02.PT02_AACAACTGGGGTAGACAT_PT02  and  PT_ID02.AACAACTGGGGTAGACAT_PT02
+# both map to AACAACTGGGGTAGACAT__PT02.
+# make_cell_key() is defined in section 4 and is used again here.
+
+align_dna_rownames_to_seurat <- function(dna_df, seurat_cells) {
+    dna_keys    <- make_cell_key(rownames(dna_df))
+    seurat_keys <- make_cell_key(seurat_cells)
+
+    if (anyNA(dna_keys))    stop("Could not parse ", sum(is.na(dna_keys)), " DNA cell names.")
+    if (anyNA(seurat_keys)) stop("Could not parse ", sum(is.na(seurat_keys)), " Seurat cell names.")
+    if (anyDuplicated(dna_keys))    stop("Duplicated DNA barcode/sample keys detected.")
+    if (anyDuplicated(seurat_keys)) stop("Duplicated Seurat barcode/sample keys detected.")
+
+    seurat_name_lookup   <- setNames(seurat_cells, seurat_keys)
+    matched_seurat_names <- unname(seurat_name_lookup[dna_keys])
+    matched_idx          <- !is.na(matched_seurat_names)
+
+    new_dna_names <- rownames(dna_df)
+    new_dna_names[matched_idx] <- matched_seurat_names[matched_idx]
+
+    if (anyDuplicated(new_dna_names)) stop("Duplicate DNA row names created during alignment.")
+
+    rownames(dna_df) <- new_dna_names
+    attr(dna_df, "n_matched_to_seurat")   <- sum(matched_idx)
+    attr(dna_df, "n_unmatched_to_seurat") <- sum(!matched_idx)
+    dna_df
+}
+
+all_aberr_cna_df <- align_dna_rownames_to_seurat(all_aberr_cna_df, colnames(combined))
+
+message("CNA rows matched: ", attr(all_aberr_cna_df, "n_matched_to_seurat"),
+        " / ", nrow(all_aberr_cna_df))
+
+sum(rownames(all_aberr_cna_df) %in% colnames(combined))
+
+# ---- 6. Attach Clone + CNA columns to combined (no subsetting) -----------------
+# `combined` retains every cell; only cells with a matched DNA row get real
+# values in the new columns, everything else stays NA. Subsetting to
+# DNA-matched cells is deferred to whatever downstream step needs it.
+matched <- rownames(all_aberr_cna_df) %in% colnames(combined)
+all_aberr_cna_df_matched <- all_aberr_cna_df[matched, , drop = FALSE]
+
+message("Cells with matched CNA metadata: ", sum(matched),
+        " / ", length(matched), " (", sum(!matched), " unmatched, left as NA)")
+
+attach_cols <- setdiff(colnames(all_aberr_cna_df_matched), "sample_id")
+
+for (col_name in attach_cols) {
+    combined@meta.data[[col_name]] <- NA
+    combined@meta.data[rownames(all_aberr_cna_df_matched), col_name] <-
+        all_aberr_cna_df_matched[[col_name]]
+}
+
+cat("Added", length(attach_cols), "column(s) to combined metadata:\n")
+print(attach_cols)
+
+# combined still has ncol(combined) cells — unchanged.
+ncol(combined)
+```
+
+# 6. Add TP53 Status
+
+```{r}
+# ============================================================
+# TP53_Status on combined_dna_pro (standalone)
+# ============================================================
+# Both the curated TP53/other variant genotypes (section 4) and the
+# CNA/structural-variant columns (section "Loading clonal and CNA data") were
+# attached directly to combined@meta.data — there is no separate DNA data
+# frame left to intersect against. "DNA-matched" here means cells with at
+# least one non-NA curated variant genotype, i.e. combined$TP53 is not NA.
+stopifnot(exists("combined"))
+tp53_cols <- grep("^TP53_", colnames(combined@meta.data), value = TRUE)
+tp53_cols <- setdiff(tp53_cols, c("TP53_Status", "TP53_Het_count", "TP53_Hem_flag"))
+if (length(tp53_cols) == 0) {
+    stop("No TP53 protein-level mutation columns were found. Run the ",
+         "variant-metadata-attachment step (section 4) first.")
+}
+# ---- Subset to cells with matched DNA (curated variant) metadata --------------
+Idents(combined) <- combined$Celltype_revised_refined
+common_cells <- colnames(combined)[!is.na(combined$TP53)]
+message("Cells in combined Seurat object: ", ncol(combined))
+message("Cells with matched DNA metadata: ", length(common_cells))
+combined_dna_pro <- subset(combined, cells = common_cells)
+table(combined_dna_pro$IPSS_M, useNA = "ifany")
+
+# ---- Derive TP53_Status ---------------------------------------------------------
+# TP53_<label> columns are named like TP53_R175H_..., with
+# 0 = WT, 1 = HET, 2 = HOM/HEM (per the curated-variant NGT convention).
+#
+# Multi-Hit  = >=2 distinct HET variants, OR any HOM/HEM call
+# Single-Hit = exactly one HET variant and no HOM/HEM call
+# WT         = no called variant at all
+# (Complex karyotype (CK) is retained as its own annotation column but no
+# longer promotes a lone het to Multi-Hit.)
+tp53_mat <- as.matrix(combined_dna_pro@meta.data[, tp53_cols, drop = FALSE])
+suppressWarnings(storage.mode(tp53_mat) <- "numeric")
+tp53_het_count <- rowSums(!is.na(tp53_mat) & tp53_mat == 1)
+tp53_hem_flag  <- rowSums(!is.na(tp53_mat) & tp53_mat >= 2) > 0
+
+combined_dna_pro$TP53_Status <- ifelse(
+    tp53_hem_flag | tp53_het_count >= 2,
+    "Multi-Hit",
+    ifelse(tp53_het_count == 1, "Single-Hit", "WT")
+)
+combined_dna_pro$TP53_Status <- factor(
+    combined_dna_pro$TP53_Status,
+    levels = c("WT", "Single-Hit", "Multi-Hit")
+)
+table(combined_dna_pro$TP53_Status, useNA = "ifany")
+table(combined_dna_pro$TP53_Status, combined_dna_pro$WHO, useNA = "ifany")
+```
+
+# 7. Saving results
+
+## - Single cell objects
+
+```{r}
+sceasy::convertFormat(obj = combined_dna_pro,
+                      outFile = file.path(local_wd_folder, 'results/integrated/DNA_Integrated.h5ad'),
+                      from="seurat", to="anndata",
+                      assay = 'ADT', main_layer = 'data')
+```
+
+```{r}
+OUT_MERGED <- file.path(local_wd_folder, 'results/integrated/DNA_Integrated.rds')
+qs::qsave(combined_dna_pro, OUT_MERGED)
+OUT_MERGED
+```
+
+## - Genotyping summary per sample
+
+```{r}
+# ============================================================
+# Per-sample genotyping / mutation summary for curated variants
+# ============================================================
+# Genotype codes: 0 = WT, 1 = HET, 2 = HOM, 3 = no call.
+# N = DNA cells of that sample matched to `combined`.
+stopifnot(exists("DNA_data_list"), exists("resolution_summary"))
+
+WELL_GT_RATE <- 0.80   # a variant is "well genotyped" if its genotype rate is above this
+
+# Short display names, e.g. "TP53 R175H" (cDNA when there is no amino acid change)
+lab <- resolution_summary[!is.na(resolution_summary$variant_id), , drop = FALSE]
+lab$label <- build_label(lab$gene, lab$cdna, lab$aa_change, lab$variant_id)
+lab$short <- paste(lab$gene, ifelse(is.na(lab$aa_change), lab$cdna, lab$aa_change))
+
+# "xx.x% (n/N)", safe when n and N have different lengths
+fmt <- function(n, N) {
+    len <- max(length(n), length(N))
+    n <- rep_len(as.numeric(n), len)
+    N <- rep_len(as.numeric(N), len)
+    out <- sprintf("%.1f%% (%.0f/%.0f)", 100 * n / N, n, N)
+    out[N == 0] <- "NA (0/0)"
+    out
+}
+
+per_variant <- list(); per_sample <- list()
+
+for (s in names(DNA_data_list)) {
+    g <- as.matrix(DNA_data_list[[s]])
+    storage.mode(g) <- "integer"
+
+    ls    <- lab[lab$sample_id == s, , drop = FALSE]
+    short <- ls$short[match(colnames(g), ls$label)]
+    short[is.na(short)] <- colnames(g)[is.na(short)]
+    colnames(g) <- make.unique(short, sep = " #")
+
+    N   <- nrow(g)
+    gt  <- !is.na(g) & g >= 0L & g <= 2L      # genotyped
+    mut <- gt & g >= 1L                       # mutant (het or hom)
+
+    # Cells genotyped at every curated variant
+    complete   <- rowSums(gt) == ncol(g)
+    n_complete <- sum(complete)
+    mut_c      <- mut[complete, , drop = FALSE]
+
+    # Cells genotyped at every WELL-genotyped variant (rate > WELL_GT_RATE).
+    # TP53 variants are always kept, whatever their genotype rate.
+    well       <- colSums(gt) / N > WELL_GT_RATE | grepl("^TP53 ", colnames(g))
+    complete_w <- if (any(well)) rowSums(gt[, well, drop = FALSE]) == sum(well) else rep(FALSE, N)
+    n_well     <- sum(complete_w)
+    mut_w      <- mut[complete_w, , drop = FALSE]
+
+    mutant_in_well <- fmt(colSums(mut_w), n_well)
+    mutant_in_well[!well] <- "-"              # variant excluded (low rate and not TP53)
+
+    # ---- Per variant ----------------------------------------------------------
+    per_variant[[s]] <- data.frame(
+        sample_id           = s,
+        variant             = colnames(g),
+        genotype_rate       = fmt(colSums(gt), N),              # of all cells
+        well_genotyped      = ifelse(well, "Yes", "No"),
+        mutant_of_genotyped = fmt(colSums(mut), colSums(gt)),   # of cells genotyped here
+        mutant_in_all_gt    = fmt(colSums(mut_c), n_complete),  # of cells genotyped at all variants
+        mutant_in_well_gt   = mutant_in_well,                   # of cells genotyped at all well-genotyped variants
+        row.names = NULL, stringsAsFactors = FALSE
+    )
+
+    # ---- Per sample -----------------------------------------------------------
+    per_sample[[s]] <- data.frame(
+        sample_id             = s,
+        n_variants            = ncol(g),
+        genotyped_all         = fmt(n_complete, N),
+        any_mutant_in_all_gt  = fmt(sum(rowSums(mut_c) > 0), n_complete),
+        n_well_variants       = sum(well),
+        genotyped_well        = if (any(well)) fmt(n_well, N) else "-",
+        any_mutant_in_well_gt = if (any(well)) {
+            fmt(sum(rowSums(mut_w[, well, drop = FALSE]) > 0), n_well)
+        } else "-",
+        stringsAsFactors = FALSE
+    )
+}
+
+genotyping_per_variant <- do.call(rbind, unname(per_variant))
+genotyping_per_sample  <- do.call(rbind, unname(per_sample))
+
+cat("\n===== Per variant =====\n")
+print(genotyping_per_variant, row.names = FALSE)
+
+cat("\n===== Per sample =====\n")
+print(genotyping_per_sample, row.names = FALSE)
+```
+
+# 8. Bulk to single cell VAFs correlation
+
+Calculate single cell VAFs
+
+```{r}
+# ============================================================
+# scVAF per curated variant, computed directly from DNA_variants_combined
+# (the per-cell genotype matrix already built in section 4) — no
+# lymphoid/non-lymphoid split, no meta.data lookups.
+# ============================================================
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(ggplot2)
+})
+
+stopifnot(exists("DNA_variants_combined"), exists("combined_dna_pro"))
+
+# ---- 1. Resolve each curated_variants row to a DNA_variants_combined column ---
+escape_regex <- function(x) {
+    special <- c("\\", ".", "^", "$", "|", "(", ")", "[", "]", "{", "}", "*", "+", "?")
+    for (s in special) x <- gsub(s, paste0("\\", s), x, fixed = TRUE)
+    x
+}
+
+resolve_variant_column <- function(cols, gene, cdna) {
+    pattern <- paste0("^", escape_regex(gene), "_", escape_regex(cdna), "_")
+    hit <- grep(pattern, cols, value = TRUE)
+    if (length(hit) == 0) return(NA_character_)
+    if (length(hit) > 1) {
+        warning("Multiple columns matched ", gene, "_", cdna, ": ",
+                paste(hit, collapse = ", "), " — using the first.")
+    }
+    hit[1]
+}
+
+variant_cols_available <- colnames(DNA_variants_combined)
+
+curated_variants$matched_column <- mapply(
+    function(g, c) resolve_variant_column(variant_cols_available, g, c),
+    curated_variants$gene, curated_variants$cdna
+)
+
+cat("Curated variants matched to DNA_variants_combined columns:",
+    sum(!is.na(curated_variants$matched_column)), "/", nrow(curated_variants), "\n")
+
+unmatched <- curated_variants[
+    is.na(curated_variants$matched_column), c("sample_id", "gene", "cdna", "aa_change")
+]
+if (nrow(unmatched) > 0) {
+    cat("\nUnmatched (not in DNA_variants_combined):\n")
+    print(unmatched, row.names = FALSE)
+}
+
+# ---- 2. Resolve each curated sample_id to combined_dna_pro's Sample values ----
+sample_ids_in_object <- unique(na.omit(combined_dna_pro$Sample))
+
+resolve_sample_id <- function(sample_id, available) {
+    if (sample_id %in% available) return(sample_id)
+    alt <- gsub("_FU$", "FU", sample_id)
+    if (alt %in% available) return(alt)
+    NA_character_
+}
+
+curated_variants$resolved_sample_id <- vapply(
+    curated_variants$sample_id, resolve_sample_id, character(1),
+    available = sample_ids_in_object
+)
+
+cat("\nCurated sample_ids matched to combined_dna_pro$Sample:",
+    sum(!is.na(curated_variants$resolved_sample_id)), "/", nrow(curated_variants), "\n")
+
+# ---- 3. Per-sample cell name lookup (once) -------------------------------------
+sample_cell_lookup <- split(
+    colnames(combined_dna_pro),
+    combined_dna_pro@meta.data$Sample
+)
+
+# ---- 4. Compute scVAF for each curated variant, from DNA_variants_combined -----
+compute_scvaf_from_matrix <- function(mat, sample_id, col_name, sample_cells) {
+    empty <- data.frame(
+        matched_column = col_name, match_type = NA_character_,
+        n_cells = NA_integer_, n_genotyped = NA_integer_,
+        pct_genotyped = NA_real_, n_WT = NA_integer_, n_HET = NA_integer_,
+        n_HOM = NA_integer_, n_missing = NA_integer_, VAF = NA_real_,
+        mutant_cell_fraction = NA_real_, stringsAsFactors = FALSE
+    )
+
+    if (is.na(sample_id) || is.na(col_name) || is.null(sample_cells)) {
+        empty$match_type <- "none"
+        return(empty)
+    }
+
+    cells_in_matrix <- intersect(sample_cells, rownames(mat))
+    n_cells <- length(cells_in_matrix)
+    if (n_cells == 0) {
+        empty$match_type <- "no_cells"
+        empty$n_cells <- 0L
+        return(empty)
+    }
+
+    g <- suppressWarnings(as.numeric(mat[cells_in_matrix, col_name]))
+
+    n_wt  <- sum(g == 0, na.rm = TRUE)
+    n_het <- sum(g == 1, na.rm = TRUE)
+    n_hom <- sum(g == 2, na.rm = TRUE)
+    n_genotyped <- n_wt + n_het + n_hom
+
+    mut_alleles <- n_het + 2 * n_hom
+    total_alleles <- 2 * n_genotyped
+    vaf <- if (total_alleles > 0) 100 * mut_alleles / total_alleles else NA_real_
+    mut_cell_frac <- if (n_genotyped > 0) (n_het + n_hom) / n_genotyped else NA_real_
+
+    data.frame(
+        matched_column = col_name, match_type = "exact",
+        n_cells = n_cells, n_genotyped = as.integer(n_genotyped),
+        pct_genotyped = round(100 * n_genotyped / n_cells, 1),
+        n_WT = as.integer(n_wt), n_HET = as.integer(n_het), n_HOM = as.integer(n_hom),
+        n_missing = as.integer(n_cells - n_genotyped),
+        VAF = vaf, mutant_cell_fraction = mut_cell_frac,
+        stringsAsFactors = FALSE
+    )
+}
+
+vaf_columns <- do.call(rbind, lapply(seq_len(nrow(curated_variants)), function(i) {
+    sid <- curated_variants$resolved_sample_id[i]
+    compute_scvaf_from_matrix(
+        DNA_variants_combined, sid,
+        curated_variants$matched_column[i],
+        sample_cell_lookup[[sid]]
+    )
+}))
+
+curated_variants_vaf <- cbind(curated_variants, vaf_columns)
+
+# cbind() duplicates matched_column (present in both curated_variants and
+# vaf_columns); keep only the first occurrence of any repeated name.
+curated_variants_vaf <- curated_variants_vaf[, !duplicated(colnames(curated_variants_vaf))]
+rownames(curated_variants_vaf) <- NULL
+
+curated_variants_vaf$Recovered_here <- ifelse(
+    is.na(curated_variants_vaf$matched_column) | is.na(curated_variants_vaf$VAF),
+    "No", "Yes"
+)
+curated_variants_vaf$estimable <- !is.na(curated_variants_vaf$n_genotyped) &
+    curated_variants_vaf$n_genotyped >= 10
+
+cat("\n=====================================================\n")
+cat("scVAF per curated variant (from DNA_variants_combined)\n")
+cat("=====================================================\n")
+print(
+    curated_variants_vaf[, c("sample_id", "gene", "cdna", "aa_change",
+                              "Recovered_here", "n_cells", "n_genotyped",
+                              "pct_genotyped", "n_WT", "n_HET", "n_HOM",
+                              "VAF", "mutant_cell_fraction",
+                              "match_type", "estimable")],
+    row.names = FALSE, digits = 3
+)
+```
+
+Bulk data VAF
+
+```{r}
+# ---- Bulk VAF lookup — corrected for PT18 PHF6, SH2B3 removed -----------------
+bulk_vaf_table <- data.frame(
+    sample_id = c(
+        "PT01",
+        "PT02", "PT02",
+        "PT03",
+        "PT04", "PT04", "PT04", "PT04", "PT04",
+        "PT05",
+        "PT06", "PT06",
+        "PT07", "PT07", "PT07", "PT07", "PT07",
+        "PT08",
+        "PT09",
+        "PT10", "PT10",
+        "PT11",
+        "PT12", "PT12",
+        "PT13",
+        "PT14",
+        "PT15",
+        "PT16", "PT16", "PT16", "PT16",
+        "PT17", "PT17",
+        "PT18", "PT18", "PT18", "PT18",
+        "PT19", "PT19",
+        "PT20"
+    ),
+    variant_label = c(
+        "TP53_c.524G>A_p.R175H",
+        "TP53_c.524G>A_p.R175H", "TP53_c.818G>A_p.R273H",
+        "TP53_c.746G>C_p.R249T",
+        "TP53_c.329G>A_p.R110H", "TET2_c.1648C>T_p.R550*",
+        "TET2_c.5226dup_p.N1743Qfs*10", "ZRSR2_c.391_392del_p.E131Kfs*13",
+        "ASXL1_c.1934dup_p.G646Wfs*12",
+        "TP53_c.455C>T_p.P152L",
+        "TP53_c.378C>A_p.Y126*", "TP53_c.818G>A_p.R273H",
+        "TP53_c.659A>G_p.Y220C", "TP53_c.610G>T_p.E204*",
+        "SRSF2_c.(286_732)_p.P96Rfs*148", "BCORL1_c.2719del_p.T907Lfs*18",
+        "GATA2_c.194_195delAC_p.H65Rfs*119",
+        "TP53_c.434T>A_p.L145Q",
+        "TP53_c.537T>G_p.H179Q",
+        "TP53_c.743G>T_p.R248L", "TP53_c.775G>T_p.D259Y",
+        "TP53_c.742C>T_p.R248W",
+        "TP53_c.817C>T_p.R273C", "CEBPA_c.847_849del_p.N283del",
+        "TP53_c.668C>T_p.P223L",
+        "TP53_c.742C>T_p.R248W",
+        "TP53_c.524G>C_p.R175P",
+        "TP53_c.824G>T_p.C275F", "U2AF1_c.470A>G_p.Q157R",
+        "DNMT3A_c.2141C>G_p.S714C", "DNMT3A_c.1668-2A>G",
+        "TP53_c.830G>A_p.C277Y", "ASXL1_c.1934dup_p.G646Wfs*12",
+        "TP53_c.733G>A_p.G245S", "DNMT3A_c.1796del_p.E599Gfs*52",
+        "PHF6_c.915T>A_p.C305*", "TET2_c.4621C>T_p.Q1541*",
+        "TP53_c.451C>T_p.P151S", "CALR_c.1099_1150del_p.L367Tfs*46",
+        "TP53_c.337T>G_p.F113V"
+    ),
+    bulkVAF = c(
+        25.0,
+        50.3, 49.8,
+        82.0,
+        44.0, 22.0, 25.0, 13.0, 12.0,
+        37.8,
+        36.6, 36.8,
+        35.0, 5.0, 5.8, 81.3, 34.9,
+        32.4,
+        69.9,
+        18.0, 21.0,
+        17.0,
+        25.0, 49.00,
+        7.5,
+        13.4,
+        35.0,
+        11.0, 6.0, 3.0, 12.0,
+        10.0, 10.0,
+        8.0, 41.0, 6.0, 86.0,
+        23.0, 33.00,
+        27.7
+    ),
+    stringsAsFactors = FALSE
+)
+
+stopifnot(
+    !anyDuplicated(paste(bulk_vaf_table$sample_id, bulk_vaf_table$variant_label)),
+    !anyNA(bulk_vaf_table$bulkVAF)
+)
+
+bulk_keys <- paste(bulk_vaf_table$sample_id, bulk_vaf_table$variant_label)
+```
+
+## - Export summaries and per-patient slides
+
+```{r}
+# ============================================================
+# Export genotyping summaries + one slide per sample
+# ============================================================
+suppressPackageStartupMessages({
+    library(officer)
+    library(flextable)
+})
+
+stopifnot(
+    exists("genotyping_per_variant"), exists("genotyping_per_sample"),
+    exists("curated_variants"), exists("bulk_vaf_table"),
+    exists("DNA_data_list"), exists("patient_meta"), exists("blast_strat"),
+    "Clone" %in% colnames(combined@meta.data),
+    "mutant_in_well_gt" %in% colnames(genotyping_per_variant)
+)
+
+summary_dir <- "/project/meadlab/shared/02__Projects/02b__Tapestri/results/summaries"
+dir.create(summary_dir, recursive = TRUE, showWarnings = FALSE)
+
+MIN_CLONE_CELLS <- 5     # clones smaller than this are left off the slide
+MAX_CLONE_ROWS  <- 8     # largest clones shown per slide
+
+# ---- 1. Mutation table: known (bulk) vs detected (scDNA) + genotype rate -------
+mut <- curated_variants[, c("sample_id", "gene", "cdna", "aa_change")]
+mut$patient <- sub("_FU$", "", mut$sample_id)
+mut$variant <- paste(mut$gene, ifelse(is.na(mut$aa_change), mut$cdna, mut$aa_change))
+mut$variant_label <- paste0(
+    mut$gene, "_", mut$cdna,
+    ifelse(is.na(mut$aa_change), "", paste0("_p.", mut$aa_change))
+)
+
+# Bulk: present in bulk_vaf_table (follow-up samples inherit the baseline value)
+mut$bulk_vaf <- bulk_vaf_table$bulkVAF[match(
+    paste(mut$patient, mut$variant_label),
+    paste(bulk_vaf_table$sample_id, bulk_vaf_table$variant_label)
+)]
+# Reported in bulk but with no VAF in bulk_vaf_table
+bulk_no_vaf <- c("PT05 SETBP1 R498W")
+mut$bulk <- ifelse(
+    !is.na(mut$bulk_vaf), sprintf("Yes (%.1f%%)", mut$bulk_vaf),
+    ifelse(paste(mut$patient, mut$variant) %in% bulk_no_vaf, "Yes", "No")
+)
+
+# scDNA: "Yes" = variant present in the genotype matrix
+gi <- match(
+    paste(mut$sample_id, mut$variant),
+    paste(genotyping_per_variant$sample_id, genotyping_per_variant$variant)
+)
+pull_col <- function(col) {
+    out <- genotyping_per_variant[[col]][gi]
+    out[is.na(gi)] <- "-"
+    out
+}
+
+mutation_summary <- data.frame(
+    sample_id                 = mut$sample_id,
+    Gene                      = mut$gene,
+    cDNA                      = mut$cdna,
+    Protein                   = ifelse(is.na(mut$aa_change), "-", mut$aa_change),
+    `Bulk (VAF)`              = mut$bulk,
+    scDNA                     = ifelse(is.na(gi), "No", "Yes"),
+    `Genotype rate`           = pull_col("genotype_rate"),
+    `Mutant / genotyped`      = pull_col("mutant_of_genotyped"),
+    `Mutant / genotyped all`  = pull_col("mutant_in_all_gt"),
+    `Mutant / well genotyped` = pull_col("mutant_in_well_gt"),
+    check.names = FALSE, stringsAsFactors = FALSE
+)
+
+# Manual row: reported by scDNA-seq but absent from the genotype matrix
+mutation_summary <- rbind(
+    mutation_summary,
+    data.frame(
+        sample_id = "PT13", Gene = "TP53", cDNA = "c.521_560-22del99", Protein = "-",
+        `Bulk (VAF)` = "No", scDNA = "Yes (not in matrix)",
+        `Genotype rate` = "-", `Mutant / genotyped` = "-",
+        `Mutant / genotyped all` = "-", `Mutant / well genotyped` = "-",
+        check.names = FALSE, stringsAsFactors = FALSE
+    )
+)
+sample_order <- names(DNA_data_list)
+mutation_summary <- mutation_summary[
+    order(match(mutation_summary$sample_id, sample_order)), , drop = FALSE
+]
+rownames(mutation_summary) <- NULL
+
+# ---- 2. Clones called per sample ------------------------------------------------
+clone_summary <- do.call(rbind, lapply(sample_order, function(s) {
+    cl  <- as.character(combined@meta.data[rownames(DNA_data_list[[s]]), "Clone"])
+    tab <- sort(table(cl), decreasing = TRUE)
+    if (length(tab) == 0) return(NULL)
+    data.frame(
+        sample_id = s,
+        Clone     = names(tab),
+        n_cells   = as.integer(tab),
+        pct       = round(100 * as.integer(tab) / sum(tab), 1),   # of clone-assigned cells
+        stringsAsFactors = FALSE
+    )
+}))
+rownames(clone_summary) <- NULL
+
+# ---- 3. Export tables -------------------------------------------------------------
+write.csv(mutation_summary,       file.path(summary_dir, "mutation_summary_per_sample.csv"),  row.names = FALSE)
+write.csv(genotyping_per_variant, file.path(summary_dir, "genotyping_per_variant.csv"),       row.names = FALSE)
+write.csv(genotyping_per_sample,  file.path(summary_dir, "genotyping_per_sample.csv"),        row.names = FALSE)
+write.csv(clone_summary,          file.path(summary_dir, "clones_per_sample.csv"),            row.names = FALSE)
+
+# ---- 4. One slide per sample --------------------------------------------------------
+make_ft <- function(df, widths, size = 8) {
+    f <- flextable(df)
+    f <- theme_vanilla(f)
+    f <- fontsize(f, size = size, part = "all")
+    f <- padding(f, padding = 2, part = "all")
+    f <- align(f, align = "left", part = "all")
+    width(f, width = widths)
+}
+
+text_line <- function(txt, size = 10, bold = FALSE) {
+    fpar(ftext(txt, fp_text(font.size = size, bold = bold)))
+}
+
+pres <- read_pptx()
+
+for (s in sample_order) {
+    patient <- sub("_FU$", "", s)
+    pm      <- patient_meta[patient_meta$Donor == patient, , drop = FALSE]
+    ps      <- genotyping_per_sample[genotyping_per_sample$sample_id == s, , drop = FALSE]
+
+    title_txt <- if (grepl("_FU$", s)) paste0(patient, " (follow-up)") else patient
+    info <- block_list(
+        text_line(paste0(
+            unname(blast_strat[patient]), " | IPSS-M: ", pm$IPSS_M,
+            " | Cells: ", nrow(DNA_data_list[[s]])
+        )),
+        text_line(paste0(
+            "Genotyped for all ", ps$n_variants, " variants: ", ps$genotyped_all,
+            " | any mutation: ", ps$any_mutant_in_all_gt
+        )),
+        text_line(paste0(
+            "Genotyped for the ", ps$n_well_variants, " well-genotyped (>",
+            100 * WELL_GT_RATE, "%) variants: ", ps$genotyped_well,
+            " | any mutation: ", ps$any_mutant_in_well_gt
+        ))
+    )
+
+    mut_df <- mutation_summary[mutation_summary$sample_id == s, -1, drop = FALSE]
+    cl_df  <- clone_summary[clone_summary$sample_id == s &
+                            clone_summary$n_cells >= MIN_CLONE_CELLS, , drop = FALSE]
+    cl_df  <- head(cl_df, MAX_CLONE_ROWS)
+    cl_df  <- data.frame(
+        Clone = cl_df$Clone,
+        Cells = sprintf("%d (%.1f%%)", cl_df$n_cells, cl_df$pct),
+        stringsAsFactors = FALSE
+    )
+
+    mut_top   <- 2.3
+    clone_top <- mut_top + 0.3 * (nrow(mut_df) + 1) + 0.7
+
+    pres <- add_slide(pres, layout = "Title Only", master = "Office Theme")
+    pres <- ph_with(pres, value = title_txt, location = ph_location_type(type = "title"))
+    pres <- ph_with(pres, value = info,
+                    location = ph_location(left = 0.4, top = 1.45, width = 9.2, height = 0.8))
+    pres <- ph_with(pres,
+                    value = make_ft(mut_df, c(0.65, 1.2, 0.95, 0.9, 0.95, 1.25, 1.15, 1.1, 1.1)),
+                    location = ph_location(left = 0.4, top = mut_top))
+    pres <- ph_with(pres, value = text_line("Clones called", size = 12, bold = TRUE),
+                    location = ph_location(left = 0.4, top = clone_top - 0.4, width = 4, height = 0.35))
+    if (nrow(cl_df) > 0) {
+        pres <- ph_with(pres, value = make_ft(cl_df, c(5.5, 1.5), size = 9),
+                        location = ph_location(left = 0.4, top = clone_top))
+    }
+}
+
+pptx_path <- file.path(summary_dir, "Per_patient_genotyping_summary.pptx")
+print(pres, target = pptx_path)
+pptx_path
+```
+
+Preparing data for plotting
+
+```{r}
+# ---- Build the merged scVAF/bulkVAF table --------------------------------------
+# Variants dropped from the bulk-vs-single-cell comparison only (they stay in
+# curated_variants and in the genotype metadata built in section 4).
+excluded_vaf_variants <- data.frame(
+    sample_id = character(0),
+    gene      = character(0),
+    cdna      = character(0),
+    stringsAsFactors = FALSE
+)
+
+build_selected_columns <- function(vaf_table) {
+    out <- vaf_table[!grepl("_FU$", vaf_table$sample_id),
+                      c("sample_id", "gene", "cdna", "aa_change", "VAF")]
+    out <- out[!paste(out$sample_id, out$gene, out$cdna) %in%
+                   paste(excluded_vaf_variants$sample_id, excluded_vaf_variants$gene,
+                         excluded_vaf_variants$cdna), , drop = FALSE]
+    rownames(out) <- NULL
+    names(out)[names(out) == "VAF"] <- "scVAF"
+
+    out$variant_label <- paste0(
+        out$gene, "_", out$cdna,
+        ifelse(is.na(out$aa_change), "", paste0("_p.", out$aa_change))
+    )
+
+    curated_keys <- paste(out$sample_id, out$variant_label)
+
+    orphaned <- bulk_vaf_table[!bulk_keys %in% curated_keys, , drop = FALSE]
+    if (nrow(orphaned) > 0) {
+        stop(
+            "Bulk entries with no matching curated row:\n",
+            paste(orphaned$sample_id, orphaned$variant_label, collapse = "\n")
+        )
+    }
+
+    out$bulkVAF <- bulk_vaf_table$bulkVAF[match(curated_keys, bulk_keys)]
+
+    out[, c("sample_id", "variant_label", "gene", "cdna", "aa_change",
+            "scVAF", "bulkVAF")]
+}
+
+curated_vaf <- build_selected_columns(curated_variants_vaf)
+
+cat("\n===== scVAF (from DNA_variants_combined) vs bulkVAF, baseline samples only =====\n")
+print(curated_vaf, row.names = FALSE, digits = 3)
+```
+
+Plotting
+
+```{r}
+# ---- Linear regression + scatter plot ------------------------------------------
+# Regression fit is calculated on "Both" (variants detected in both bulk and
+# single-cell) only; the scatter plot itself shows every detected point
+# (Both / scDNA only / Bulk only).
+excluded_genes <- c("SETBP1")
+
+detection_colours <- c(
+    "Both"       = "#4D4D4D",
+    "scDNA only" = "#009E73",
+    "Bulk only"  = "#0072B2"
+)
+
+save_dir <- "/project/meadlab/shared/02__Projects/02b__Tapestri/results/figures"
+dir.create(save_dir, recursive = TRUE, showWarnings = FALSE)
+
+build_vaf_scatter <- function(vaf_table, y_axis_label, set_label) {
+    # curated_vaf already excludes _FU samples, but this filter is kept so the
+    # function is safe to call on any similarly-shaped table.
+    vaf_plot_df <- vaf_table %>%
+        filter(!grepl("_FU$", sample_id), !gene %in% excluded_genes) %>%
+        mutate(
+            detected_sc = !is.na(scVAF),
+            detected_bulk = !is.na(bulkVAF),
+            scVAF_plot = ifelse(is.na(scVAF), 0, scVAF),
+            bulkVAF_plot = ifelse(is.na(bulkVAF), 0, bulkVAF),
+            detection = case_when(
+                detected_sc & detected_bulk ~ "Both",
+                detected_sc & !detected_bulk ~ "scDNA only",
+                !detected_sc & detected_bulk ~ "Bulk only",
+                TRUE ~ "Neither"
+            )
+        ) %>%
+        filter(detection != "Neither") %>%
+        mutate(row_id = row_number())
+
+    cat("\n[", set_label, "] points by detection category:\n", sep = "")
+    print(table(vaf_plot_df$detection))
+
+    # ---- Regression: "Both" only ---------------------------------------------
+    shared <- vaf_plot_df %>% filter(detection == "Both")
+    fit <- lm(scVAF ~ bulkVAF, data = shared)
+    fit_summary <- summary(fit)
+    r2 <- fit_summary$r.squared
+    p_value <- fit_summary$coefficients["bulkVAF", "Pr(>|t|)"]
+
+    residual_cols <- shared %>%
+        mutate(
+            fitted = as.numeric(fitted(fit)),
+            residual = as.numeric(residuals(fit)),
+            residual_stud = as.numeric(rstudent(fit))
+        ) %>%
+        dplyr::select(row_id, fitted, residual, residual_stud)
+
+    # Join residuals back onto the full plotting table — scDNA-only / Bulk-only
+    # rows simply get NA for fitted/residual, since they never entered the fit.
+    vaf_plot_df <- vaf_plot_df %>% left_join(residual_cols, by = "row_id")
+
+    residual_df <- vaf_plot_df %>%
+        filter(detection == "Both") %>%
+        mutate(cell_set = set_label) %>%
+        dplyr::select(
+            cell_set, dplyr::any_of(c("sample_id", "gene", "variant", "id")),
+            bulkVAF, scVAF, residual, residual_stud
+        ) %>%
+        arrange(desc(abs(residual_stud)))
+
+    cat(
+        "Linear fit on", nrow(shared), "shared variants:",
+        "R2 =", round(r2, 3),
+        "| slope =", round(coef(fit)["bulkVAF"], 3),
+        "| p =", format.pval(p_value, digits = 3),
+        "| Spearman rho =",
+        round(cor(shared$scVAF, shared$bulkVAF, method = "spearman"), 3),
+        "| residual SD =", round(fit_summary$sigma, 3), "\n"
+    )
+
+    write.csv(
+        residual_df,
+        file.path(save_dir, paste0("scVAF_vs_bulkVAF_residuals_", set_label, ".csv")),
+        row.names = FALSE
+    )
+
+    label_text <- paste0(
+        "R\u00b2 = ", format(round(r2, 3), nsmall = 3), "\n",
+        "p = ",
+        if (p_value < 0.0001) format(p_value, scientific = TRUE, digits = 3)
+        else format(round(p_value, 4), nsmall = 4),
+        "\nn = ", nrow(shared)
+    )
+
+    # ---- Plot: all detected points (Both / scDNA only / Bulk only) -----------
+    axis_max <- max(c(vaf_plot_df$scVAF_plot, vaf_plot_df$bulkVAF_plot), na.rm = TRUE)
+    axis_limit <- ceiling(axis_max / 10) * 10
+    marker_radius <- axis_limit * 0.0135
+    border_width <- 0.6
+
+    circle_polygon <- function(x, y, r, id, n = 90) {
+        theta <- seq(0, 2 * pi, length.out = n)
+        data.frame(x = x + r * cos(theta), y = y + r * sin(theta), marker_id = id)
+    }
+
+    marker_polygons <- do.call(rbind, lapply(seq_len(nrow(vaf_plot_df)), function(i) {
+        poly <- circle_polygon(
+            vaf_plot_df$bulkVAF_plot[i], vaf_plot_df$scVAF_plot[i],
+            marker_radius, id = i
+        )
+        poly$detection <- vaf_plot_df$detection[i]
+        poly
+    }))
+
+    draw_order <- order(-vaf_plot_df$scVAF_plot)
+    marker_polygons$marker_id <- factor(marker_polygons$marker_id, levels = draw_order)
+
+    poly_both <- marker_polygons %>% filter(detection == "Both")
+    poly_single <- marker_polygons %>% filter(detection != "Both")
+
+    threshold_label <- "2% VAF"
+
+    p <- ggplot() +
+        geom_hline(aes(yintercept = 2, linetype = threshold_label),
+                   colour = "grey55", linewidth = 0.7) +
+        geom_vline(aes(xintercept = 2, linetype = threshold_label),
+                   colour = "grey55", linewidth = 0.7, show.legend = FALSE) +
+        scale_linetype_manual(values = setNames("dashed", threshold_label), name = NULL) +
+        geom_abline(
+            slope = coef(fit)["bulkVAF"], intercept = coef(fit)["(Intercept)"],
+            colour = "#d62728", linewidth = 0.8
+        ) +
+        geom_polygon(
+            data = poly_both, aes(x = x, y = y, group = marker_id, fill = detection),
+            colour = "black", linewidth = border_width, linetype = "solid"
+        ) +
+        geom_polygon(
+            data = poly_single, aes(x = x, y = y, group = marker_id, fill = detection),
+            colour = "black", linewidth = border_width, linetype = "dashed"
+        ) +
+        geom_point(
+            data = vaf_plot_df, aes(x = bulkVAF_plot, y = scVAF_plot, fill = detection),
+            shape = 21, size = 0, stroke = 0, alpha = 0, linetype = "solid"
+        ) +
+        scale_fill_manual(
+            values = detection_colours,
+            breaks = c("Both", "scDNA only", "Bulk only"), name = NULL
+        ) +
+        annotate(
+            "text", x = axis_limit * 0.97, y = axis_limit * 0.97,
+            label = label_text, hjust = 1, vjust = 1,
+            size = 3.6, family = "sans", lineheight = 1.15
+        ) +
+        scale_x_continuous(
+            name = "Bulk VAF (%)", limits = c(-axis_limit * 0.04, axis_limit),
+            breaks = seq(0, axis_limit, by = 20), expand = c(0, 0)
+        ) +
+        scale_y_continuous(
+            name = y_axis_label, limits = c(-axis_limit * 0.04, axis_limit),
+            breaks = seq(0, axis_limit, by = 20), expand = c(0, 0)
+        ) +
+        coord_fixed(clip = "off") +
+        theme_classic(base_size = 12, base_family = "sans") +
+        theme(
+            axis.line = element_line(colour = "black", linewidth = 0.6),
+            axis.ticks = element_line(colour = "black", linewidth = 0.6),
+            axis.ticks.length = unit(0.18, "cm"),
+            axis.text = element_text(colour = "black", size = 11),
+            axis.title = element_text(colour = "black", size = 12),
+            panel.grid = element_blank(),
+            legend.position = "bottom",
+            legend.direction = "horizontal",
+            legend.box = "horizontal",
+            legend.box.just = "center",
+            legend.justification = "center",
+            legend.spacing.x = unit(0.6, "cm"),
+            legend.box.spacing = unit(0.35, "cm"),
+            legend.margin = margin(t = 2, b = 2),
+            legend.background = element_blank(),
+            legend.key = element_blank(),
+            legend.text = element_text(size = 10),
+            legend.key.size = unit(0.6, "cm"),
+            plot.margin = margin(12, 12, 4, 8)
+        ) +
+        guides(
+            fill = guide_legend(
+                order = 1, nrow = 1,
+                override.aes = list(shape = 21, size = 4.2, stroke = 0.7,
+                                     alpha = 1, colour = "black", linetype = "solid")
+            ),
+            linetype = guide_legend(
+                order = 2, nrow = 1,
+                override.aes = list(colour = "grey55", linewidth = 0.7,
+                                     shape = NA, fill = NA)
+            )
+        )
+
+    resid_plot_df <- vaf_plot_df %>% filter(detection == "Both")
+    resid_limit <- max(abs(resid_plot_df$residual_stud)) * 1.1
+
+    p_resid <- ggplot(resid_plot_df, aes(x = fitted, y = residual_stud)) +
+        geom_hline(yintercept = 0, colour = "#d62728", linewidth = 0.8) +
+        geom_point(shape = 21, size = 3, stroke = 0.6, colour = "black",
+                   fill = detection_colours[["Both"]]) +
+        scale_y_continuous(name = "Studentised residual", limits = c(-resid_limit, resid_limit)) +
+        scale_x_continuous(name = "Fitted single-cell VAF (%)") +
+        theme_classic(base_size = 12, base_family = "sans") +
+        theme(
+            axis.line = element_line(colour = "black", linewidth = 0.6),
+            axis.ticks = element_line(colour = "black", linewidth = 0.6),
+            axis.ticks.length = unit(0.18, "cm"),
+            axis.text = element_text(colour = "black", size = 11),
+            axis.title = element_text(colour = "black", size = 12),
+            panel.grid = element_blank(),
+            plot.margin = margin(12, 12, 4, 8)
+        )
+
+    list(
+        plot = p, residual_plot = p_resid, data = vaf_plot_df,
+        fit = fit, residuals = residual_df,
+        r2 = r2, p_value = p_value, n_shared = nrow(shared)
+    )
+}
+
+res <- build_vaf_scatter(
+    vaf_table = curated_vaf,
+    y_axis_label = "Single-cell VAF (%)",
+    set_label = "all_mutations"
+)
+print(res$plot)
+print(res$residual_plot)
+
+cat("\nRegression fit:\n")
+cat("R2 =", round(res$r2, 3),
+    "| slope =", round(coef(res$fit)["bulkVAF"], 3),
+    "| intercept =", round(coef(res$fit)["(Intercept)"], 3),
+    "| p =", format.pval(res$p_value, digits = 3),
+    "| n =", res$n_shared, "\n")
+
+ggsave(
+    file.path(save_dir, "Additional_fig_correlation_vafs.pdf"),
+    plot = res$plot, width = 5.2, height = 6.0, device = cairo_pdf
+)
+ggsave(
+    file.path(save_dir, "Additional_fig_correlation_vafs.png"),
+    plot = res$plot, width = 5.2, height = 6.0, dpi = 300
+)
+```
+
+# 9. Distribution of mutations and clones
+
+One figure per mutation and per clone, per sample: the mutant (or clone) cells on the protein UMAP coloured by cell type, with their cell-type composition bar underneath.
+
+```{r}
+# ============================================================
+# Additional figures: one UMAP + composition bar per mutation / clone
+# ============================================================
+# Layout (top to bottom): mutation or clone name, UMAP with the highlighted
+# cells coloured by cell type over the grey cohort, cell-type composition bar
+# of the highlighted cells, cell-type legend.
+#   Mutations/<sample>_<mutation>.pdf/.png   highlighted = cells mutant (Het or Hom/Hem)
+#   Clones/<sample>_<clone>.pdf/.png         highlighted = cells assigned to that clone
+suppressPackageStartupMessages({
+    library(ggplot2)
+    library(patchwork)
+})
+
+stopifnot(
+    exists("combined_dna_pro"), exists("DNA_data_list"), exists("resolution_summary"),
+    "Clone" %in% colnames(combined_dna_pro@meta.data)
+)
+
+add_fig_dir <- "/project/meadlab/shared/02__Projects/02b__Tapestri/results/figures/Additional"
+mut_dir     <- file.path(add_fig_dir, "Mutations")
+clone_dir   <- file.path(add_fig_dir, "Clones")
+dir.create(mut_dir,   recursive = TRUE, showWarnings = FALSE)
+dir.create(clone_dir, recursive = TRUE, showWarnings = FALSE)
+
+DIST_CELLTYPE_COL     <- "Celltype_revised_refined"
+DIST_MIN_CLONE_CELLS  <- 5      # clones smaller than this are not plotted
+DIST_POINT_SIZE       <- 2.4    # highlighted cells
+DIST_MIN_PCT_LABEL    <- 1      # bar segments below this % get no label (as in Figs S4-S6)
+DIST_LABEL_INSIDE_MIN <- 10     # segments at least this wide get their % written inside
+DIST_LABEL_GAP        <- 9      # minimum spacing (in % units) between call-out labels
+DIST_FIG_W            <- 4.8
+DIST_FIG_H            <- 6.6
+
+# ---- Shared inputs ------------------------------------------------------------
+dist_umap <- as.data.frame(Embeddings(combined_dna_pro, "umap")[, 1:2, drop = FALSE])
+colnames(dist_umap) <- c("x", "y")
+dist_meta <- combined_dna_pro@meta.data
+
+# Cell-type colours (Fig 1C palette, same as Figs S4-S6); bar and legend follow this order
+dist_ct_cols <- c(
+    "B cell"          = "#B07AA1",
+    "Plasma cell"     = "#8CD17D",
+    "CD14+ monocyte"  = "#F28E2B",
+    "CD16+ monocyte"  = "#FFBE7D",
+    "Mono/Macrophage" = "#5A5A5A",
+    "CD4+ T cell"     = "#9D7660",
+    "CD8+ T cell"     = "#514DAD",
+    "cDC"             = "#F1CE63",
+    "pDC"             = "#86BCB6",
+    "NK cell"         = "#FABFD2",
+    "Erythroblast"    = "#E15759",
+    "HSPC"            = "#4E79A7",
+    "Other T cell"    = "#BAB0AC",
+    "Unknown"         = "#CCCCCC"
+)
+dist_ct_order <- names(dist_ct_cols)
+
+# Short variant names, e.g. "TP53 R175H" (cDNA when there is no amino acid change)
+dist_lab <- resolution_summary[!is.na(resolution_summary$variant_id), , drop = FALSE]
+dist_lab$label <- build_label(dist_lab$gene, dist_lab$cdna, dist_lab$aa_change, dist_lab$variant_id)
+dist_lab$short <- paste(dist_lab$gene, ifelse(is.na(dist_lab$aa_change), dist_lab$cdna, dist_lab$aa_change))
+
+# ---- Helpers ------------------------------------------------------------------
+dist_rast <- function(layer) {
+    if (requireNamespace("ggrastr", quietly = TRUE)) ggrastr::rasterise(layer, dpi = 300) else layer
+}
+
+dist_darken <- function(cols, amount = 0.5) {
+    out <- if (requireNamespace("colorspace", quietly = TRUE)) {
+        colorspace::darken(unname(cols), amount = amount)
+    } else unname(cols)
+    setNames(out, names(cols))
+}
+
+# Black or white text, whichever reads better on the given fill
+dist_text_on <- function(cols) {
+    rgb <- grDevices::col2rgb(cols)
+    lum <- (0.299 * rgb[1, ] + 0.587 * rgb[2, ] + 0.114 * rgb[3, ]) / 255
+    ifelse(lum < 0.55, "white", "black")
+}
+
+# Keep call-out labels in their original order but at least `gap` apart, within [lo, hi]
+dist_spread_labels <- function(x, gap, lo = 2, hi = 98) {
+    n <- length(x); if (n == 0) return(x)
+    y <- pmin(pmax(x, lo), hi)
+    for (i in seq_len(n)[-1]) y[i] <- max(y[i], y[i - 1] + gap)
+    if (y[n] > hi) {
+        y[n] <- hi
+        for (i in rev(seq_len(n - 1))) y[i] <- min(y[i], y[i + 1] - gap)
+    }
+    y
+}
+
+# Underscores -> spaces, then wrap long names over several lines
+dist_wrap <- function(x, width = 38) {
+    vapply(strwrap(gsub("_", " ", x), width = width, simplify = FALSE),
+           paste, character(1), collapse = "\n")
+}
+
+dist_safe <- function(x) gsub("_+", "_", gsub("[^A-Za-z0-9.+-]+", "_", x))
+
+# Grey cohort background (every DNA-matched cell)
+dist_bg <- dist_rast(geom_point(
+    data = dist_umap, aes(x = x, y = y), inherit.aes = FALSE,
+    colour = "grey90", size = 0.3
+))
+
+# UMAP-1 / UMAP-2 arrows in the bottom-left corner
+dist_xr <- range(dist_umap$x); dist_yr <- range(dist_umap$y)
+dist_al <- 0.2 * diff(dist_xr)
+dist_axis_layers <- list(
+    annotate("segment", x = dist_xr[1], y = dist_yr[1], xend = dist_xr[1] + dist_al, yend = dist_yr[1],
+             linewidth = 0.9, arrow = arrow(length = unit(0.22, "cm"), type = "closed")),
+    annotate("segment", x = dist_xr[1], y = dist_yr[1], xend = dist_xr[1], yend = dist_yr[1] + dist_al,
+             linewidth = 0.9, arrow = arrow(length = unit(0.22, "cm"), type = "closed")),
+    annotate("text", x = dist_xr[1], y = dist_yr[1] - 0.045 * diff(dist_yr), label = "UMAP-1",
+             hjust = 0, vjust = 1, fontface = "bold", size = 3.6),
+    annotate("text", x = dist_xr[1] - 0.035 * diff(dist_xr), y = dist_yr[1], label = "UMAP-2",
+             angle = 90, hjust = 0, vjust = 0, fontface = "bold", size = 3.6)
+)
+
+# ---- One figure: highlighted cells on the UMAP + composition bar ---------------
+plot_highlight <- function(cells, title, subtitle, out_dir, file_stub) {
+    ct <- as.character(dist_meta[cells, DIST_CELLTYPE_COL])
+    ct[is.na(ct)] <- "Unknown"
+    present <- c(intersect(dist_ct_order, unique(ct)), sort(setdiff(unique(ct), dist_ct_order)))
+
+    cols <- dist_ct_cols[present]
+    if (anyNA(cols)) cols[is.na(cols)] <- scales::hue_pal()(sum(is.na(cols)))
+    names(cols) <- present
+    dark <- dist_darken(cols)
+
+    pts <- data.frame(
+        x = dist_umap[cells, "x"], y = dist_umap[cells, "y"],
+        celltype = factor(ct, levels = present)
+    )
+    pts <- pts[sample(nrow(pts)), , drop = FALSE]      # no cell type systematically on top
+
+    pt_layer <- geom_point(
+        data = pts, aes(x = x, y = y, fill = celltype, colour = celltype),
+        shape = 21, size = DIST_POINT_SIZE, stroke = 0.6
+    )
+    if (nrow(pts) > 1500) pt_layer <- dist_rast(pt_layer)
+
+    ct_guide <- guide_legend(ncol = 3, byrow = TRUE, override.aes = list(size = 3.2, stroke = 0.7))
+
+    p_umap <- ggplot() +
+        dist_bg +
+        pt_layer +
+        dist_axis_layers +
+        scale_fill_manual(values = cols, name = NULL, drop = FALSE) +
+        scale_colour_manual(values = dark, name = NULL, drop = FALSE) +
+        coord_equal(clip = "off") +
+        guides(fill = ct_guide, colour = ct_guide) +
+        theme_void(base_size = 11) +
+        theme(legend.text = element_text(size = 9), plot.margin = margin(4, 10, 4, 10))
+
+    # Composition bar of the highlighted cells (same rules as Figs S4-S6):
+    #  - segments >= DIST_LABEL_INSIDE_MIN %: label written inside the segment
+    #  - smaller segments >= DIST_MIN_PCT_LABEL %: call-out below the bar with an elbow leader
+    #  - segments below DIST_MIN_PCT_LABEL %: drawn but not labelled
+    comp <- as.data.frame(table(celltype = factor(ct, levels = present)), stringsAsFactors = FALSE)
+    comp <- comp[comp$Freq > 0, , drop = FALSE]
+    comp$pct   <- 100 * comp$Freq / sum(comp$Freq)
+    comp$xmax  <- cumsum(comp$pct)
+    comp$xmin  <- comp$xmax - comp$pct
+    comp$mid   <- (comp$xmin + comp$xmax) / 2
+    comp$label <- sprintf("%.0f%%", comp$pct)
+    comp$txt   <- dist_text_on(cols[comp$celltype])
+    comp$celltype <- factor(comp$celltype, levels = present)
+
+    lab_in  <- comp[comp$pct >= DIST_LABEL_INSIDE_MIN, , drop = FALSE]
+    lab_out <- comp[comp$pct >= DIST_MIN_PCT_LABEL & comp$pct < DIST_LABEL_INSIDE_MIN, , drop = FALSE]
+    lab_out <- lab_out[order(lab_out$mid), , drop = FALSE]
+    lab_out$x_lab <- dist_spread_labels(lab_out$mid, gap = DIST_LABEL_GAP)
+
+    p_bar <- ggplot() +
+        geom_rect(data = comp, aes(xmin = xmin, xmax = xmax, ymin = 0.7, ymax = 1.3, fill = celltype),
+                  colour = "white", linewidth = 0.3, show.legend = FALSE) +
+        scale_fill_manual(values = cols) +
+        scale_colour_manual(values = dark) +
+        coord_cartesian(xlim = c(-3, 103), ylim = c(0.05, 1.35), expand = FALSE, clip = "off") +
+        theme_void(base_size = 10) +
+        theme(plot.margin = margin(2, 10, 0, 10))
+    if (nrow(lab_in) > 0) {
+        p_bar <- p_bar + geom_text(data = lab_in, aes(x = mid, y = 1, label = label),
+                                   colour = lab_in$txt, fontface = "bold", size = 3.8)
+    }
+    if (nrow(lab_out) > 0) {
+        p_bar <- p_bar +
+            geom_segment(data = lab_out, aes(x = mid, xend = mid, y = 0.7, yend = 0.58),
+                         colour = "grey40", linewidth = 0.3) +
+            geom_segment(data = lab_out, aes(x = mid, xend = x_lab, y = 0.58, yend = 0.40),
+                         colour = "grey40", linewidth = 0.3) +
+            geom_text(data = lab_out, aes(x = x_lab, y = 0.36, label = label, colour = celltype),
+                      vjust = 1, fontface = "bold", size = 3.4, show.legend = FALSE)
+    }
+
+    fig <- p_umap / p_bar +
+        plot_layout(heights = c(1, 0.2), guides = "collect") +
+        plot_annotation(
+            title = title, subtitle = subtitle,
+            theme = theme(
+                plot.title    = element_text(face = "bold", hjust = 0.5, size = 13, lineheight = 0.95),
+                plot.subtitle = element_text(hjust = 0.5, size = 9.5, colour = "grey30")
+            )
+        ) &
+        theme(legend.position = "bottom")
+
+    stub <- file.path(out_dir, dist_safe(file_stub))
+    ggsave(paste0(stub, ".pdf"), plot = fig, width = DIST_FIG_W, height = DIST_FIG_H, device = cairo_pdf)
+    ggsave(paste0(stub, ".png"), plot = fig, width = DIST_FIG_W, height = DIST_FIG_H, dpi = 300, bg = "white")
+    invisible(fig)
+}
+
+# ---- Run for every sample ------------------------------------------------------
+set.seed(123)
+for (s in names(DNA_data_list)) {
+    g     <- DNA_data_list[[s]]
+    cells <- intersect(rownames(g), colnames(combined_dna_pro))
+    if (length(cells) == 0) {
+        message(s, ": no cells in combined_dna_pro, skipped")
+        next
+    }
+    g <- g[cells, , drop = FALSE]
+
+    ls    <- dist_lab[dist_lab$sample_id == s, , drop = FALSE]
+    short <- ls$short[match(colnames(g), ls$label)]
+    short[is.na(short)] <- colnames(g)[is.na(short)]
+    short <- make.unique(short, sep = " #")
+
+    # ---- Mutations: cells carrying the mutation (Het or Hom/Hem) --------------
+    n_mut_plots <- 0L
+    for (j in seq_along(short)) {
+        v         <- suppressWarnings(as.integer(g[[j]]))
+        genotyped <- !is.na(v) & v %in% 0:2
+        mutant    <- !is.na(v) & v %in% 1:2
+        if (!any(mutant)) next
+
+        plot_highlight(
+            cells     = cells[mutant],
+            title     = dist_wrap(short[j]),
+            subtitle  = sprintf("%s | %d mutant cells of %d genotyped", s, sum(mutant), sum(genotyped)),
+            out_dir   = mut_dir,
+            file_stub = paste(s, short[j])
+        )
+        n_mut_plots <- n_mut_plots + 1L
+    }
+
+    # ---- Clones: cells assigned to each clone ---------------------------------
+    cl <- as.character(dist_meta[cells, "Clone"])
+    cl[cl == ""] <- NA
+    tab <- sort(table(cl), decreasing = TRUE)
+    n_assigned    <- sum(tab)
+    n_clone_plots <- 0L
+    for (clone in names(tab)[tab >= DIST_MIN_CLONE_CELLS]) {
+        in_clone <- !is.na(cl) & cl == clone
+        plot_highlight(
+            cells     = cells[in_clone],
+            title     = dist_wrap(clone),
+            subtitle  = sprintf("%s | %d cells (%.1f%% of clone-assigned)", s, sum(in_clone),
+                                100 * sum(in_clone) / n_assigned),
+            out_dir   = clone_dir,
+            file_stub = paste(s, clone)
+        )
+        n_clone_plots <- n_clone_plots + 1L
+    }
+
+    message(s, ": ", n_mut_plots, " mutation figure(s), ", n_clone_plots, " clone figure(s)")
+}
+```
+
+# 10. Investigating co-mutations
+
+```{r}
+# ============================================================
+# Per-sample clonal heatmap: VAF-by-clone + CNA-by-clone panels
+# ============================================================
+suppressPackageStartupMessages({
+  library(ComplexHeatmap)
+  library(circlize)
+  library(scales)
+  library(grid)
+})
+
+# ---- Column identification --------------------------------------------------
+get_variant_cols <- function(meta) grep("_c\\.", colnames(meta), value = TRUE)
+get_chr_cols     <- function(meta) grep("^chr([0-9]+|X|Y)(p|q)?$", colnames(meta), value = TRUE)
+
+# ---- Chromosome ordering helpers ---------------------------------------------
+# Numeric sort key for chr1..chr22, chrX, chrY.
+chr_rank <- function(chr_name) {
+    n <- sub("^chr", "", chr_name)
+    out <- rep(NA_real_, length(n))
+    is_num <- grepl("^[0-9]+$", n)
+    out[is_num] <- as.numeric(n[is_num])
+    out[n == "X"] <- 23
+    out[n == "Y"] <- 24
+    out
+}
+
+# Base chromosome name (drops trailing p/q) and arm suffix, for grouping and
+# within-group ordering (whole chr, then p, then q).
+chr_base <- function(col_names) sub("^(chr([0-9]+|X|Y))(p|q)?$", "\\1", col_names)
+chr_arm  <- function(col_names) {
+    arm <- sub("^chr([0-9]+|X|Y)(p|q)?$", "\\2", col_names)
+    factor(arm, levels = c("", "p", "q"))  # whole chr first, then p, then q
+}
+
+# Order a vector of chr/arm column names by chromosome, then whole/p/q.
+order_chr_cols <- function(cols) {
+    base <- chr_base(cols)
+    arm  <- chr_arm(cols)
+    cols[order(chr_rank(base), arm)]
+}
+
+# ---- Helpers ------------------------------------------------------------------
+get_mode <- function(x) {
+    x <- x[!is.na(x) & x != ""]
+    if (length(x) == 0) return(NA_character_)
+    ux <- unique(x)
+    ux[which.max(tabulate(match(x, ux)))]
+}
+
+# Genotype columns may come back as factor/character (e.g. after alignment
+# steps that filled missing columns with NA of a different type) rather than
+# numeric — coerce safely so 1/2 comparisons don't silently fail.
+as_numeric_geno <- function(x) {
+    if (is.factor(x)) x <- as.character(x)
+    suppressWarnings(as.numeric(x))
+}
+
+discrete_colors <- function(levels, palette = NULL) {
+    levels <- unique(levels[!is.na(levels)])
+    if (is.null(palette)) return(setNames(scales::hue_pal()(length(levels)), levels))
+    if (!is.null(names(palette))) {
+        missing <- setdiff(levels, names(palette))
+        if (length(missing) > 0) {
+            palette <- c(palette, setNames(scales::hue_pal()(length(missing)), missing))
+        }
+        return(palette[levels])
+    }
+    setNames(palette[seq_along(levels)], levels)
+}
+
+# Wrap a long "_"-delimited label onto two lines, breaking at whichever
+# underscore lands closest to the string's midpoint. Labels with no
+# underscore (or too short to bother) are left as-is. Display-only — never
+# apply this to the vector used for matching/indexing.
+wrap_label_two_lines <- function(x, sep = "_", min_len = 15) {
+    vapply(x, function(lbl) {
+        if (is.na(lbl) || nchar(lbl) < min_len) return(lbl)
+        parts <- strsplit(lbl, sep, fixed = TRUE)[[1]]
+        if (length(parts) <= 1) return(lbl)
+        cum_len  <- cumsum(nchar(parts) + 1)  # +1 accounts for the separator
+        target   <- utils::tail(cum_len, 1) / 2
+        split_at <- which.min(abs(cum_len - target))
+        split_at <- min(max(split_at, 1), length(parts) - 1)
+        line1 <- paste(parts[seq_len(split_at)], collapse = sep)
+        line2 <- paste(parts[(split_at + 1):length(parts)], collapse = sep)
+        paste(line1, line2, sep = "\n")
+    }, character(1), USE.NAMES = FALSE)
+}
+
+clone_vaf_matrix <- function(sub_meta, clones, variant_cols) {
+    mat <- matrix(NA_real_, nrow = length(clones), ncol = length(variant_cols),
+                  dimnames = list(clones, variant_cols))
+    for (cl in clones) {
+        cells <- rownames(sub_meta)[sub_meta$Clone == cl & !is.na(sub_meta$Clone)]
+        if (length(cells) == 0) next
+        g <- sub_meta[cells, variant_cols, drop = FALSE]
+        g <- as.matrix(as.data.frame(lapply(g, as_numeric_geno)))
+        n_wt  <- colSums(g == 0, na.rm = TRUE)
+        n_het <- colSums(g == 1, na.rm = TRUE)
+        n_hom <- colSums(g == 2, na.rm = TRUE)
+        n_gt  <- n_wt + n_het + n_hom
+        mat[cl, ] <- ifelse(n_gt > 0, (n_het + 2 * n_hom) / (2 * n_gt), NA_real_)
+    }
+    mat
+}
+
+clone_cna_matrix <- function(sub_meta, clones, chr_cols) {
+    mat <- matrix(NA_character_, nrow = length(clones), ncol = length(chr_cols),
+                  dimnames = list(clones, chr_cols))
+    for (cl in clones) {
+        cells <- rownames(sub_meta)[sub_meta$Clone == cl & !is.na(sub_meta$Clone)]
+        if (length(cells) == 0) next
+        for (cc in chr_cols) mat[cl, cc] <- get_mode(as.character(sub_meta[cells, cc]))
+    }
+    mat
+}
+
+# ---- Main per-sample plotting function ----------------------------------------
+plot_sample_clonal_heatmap <- function(seurat_obj, sample_id,
+                                        sample_col = "Sample",
+                                        min_clone_cells = 5,
+                                        file = NULL) {
+    meta <- seurat_obj@meta.data
+    variant_cols <- get_variant_cols(meta)
+    chr_cols     <- get_chr_cols(meta)
+
+    sub_meta <- meta[meta[[sample_col]] == sample_id & !is.na(meta[[sample_col]]), , drop = FALSE]
+    if (nrow(sub_meta) == 0) stop("No cells found for sample: ", sample_id)
+
+    relevant_variants <- variant_cols[
+        vapply(variant_cols, function(v) {
+            any(as_numeric_geno(sub_meta[[v]]) %in% c(1, 2), na.rm = TRUE)
+        }, logical(1))
+    ]
+    if (length(relevant_variants) == 0) {
+        message("No mutant variants found for ", sample_id, " — skipping."); return(invisible(NULL))
+    }
+
+    relevant_chr <- chr_cols[
+        vapply(chr_cols, function(cc) any(!sub_meta[[cc]] %in% c("WT", NA), na.rm = TRUE), logical(1))
+    ]
+    # Order chromosome/arm columns chromosome-by-chromosome (whole chr, then
+    # p, then q) so each chromosome forms one contiguous panel.
+    relevant_chr <- order_chr_cols(relevant_chr)
+
+    clone_tab <- sort(table(sub_meta$Clone[!is.na(sub_meta$Clone)]), decreasing = TRUE)
+
+    # Total cells with a clone assignment in this sample — the denominator
+    # for relative clone size.
+    n_total_annotated <- sum(clone_tab)
+
+    clones <- names(clone_tab)[clone_tab >= min_clone_cells]
+    if ("WT" %in% clones) clones <- c("WT", setdiff(clones, "WT"))
+    if (length(clones) == 0) {
+        message("No clone with >= ", min_clone_cells, " cells for ", sample_id, " — skipping."); return(invisible(NULL))
+    }
+
+    vaf_mat <- clone_vaf_matrix(sub_meta, clones, relevant_variants)
+    cna_mat <- if (length(relevant_chr) > 0) clone_cna_matrix(sub_meta, clones, relevant_chr) else NULL
+
+    # ---- Row (clone-level) clinical annotation ---------------------------------
+    clone_meta <- do.call(rbind, lapply(clones, function(cl) {
+        cells <- rownames(sub_meta)[sub_meta$Clone == cl & !is.na(sub_meta$Clone)]
+        data.frame(
+            Clone       = cl,
+            n_cells     = length(cells),
+            TP53_Status = get_mode(as.character(sub_meta[cells, "TP53_Status"])),
+            IPSS_M      = get_mode(as.character(sub_meta[cells, "IPSS_M"])),
+            WHO         = get_mode(as.character(sub_meta[cells, "WHO"])),
+            ICC         = get_mode(as.character(sub_meta[cells, "ICC"])),
+            CK          = get_mode(as.character(sub_meta[cells, "CK"])),
+            stringsAsFactors = FALSE
+        )
+    }))
+    rownames(clone_meta) <- clone_meta$Clone
+    clone_meta <- clone_meta[clones, ]
+
+    # Relative clone size vs. total clone-annotated cells in the sample,
+    # formatted "n (XX.X%)".
+    clone_meta$pct_of_annotated <- 100 * clone_meta$n_cells / n_total_annotated
+    clone_meta$size_label <- sprintf(
+        "%d (%.1f%%)", clone_meta$n_cells, clone_meta$pct_of_annotated
+    )
+
+    ann_colors <- list(
+        TP53_Status = discrete_colors(clone_meta$TP53_Status,
+                        c("WT" = "grey80", "Single-Hit" = "orange", "Multi-Hit" = "firebrick")),
+        IPSS_M = discrete_colors(clone_meta$IPSS_M),
+        WHO    = discrete_colors(clone_meta$WHO),
+        ICC    = discrete_colors(clone_meta$ICC),
+        CK     = discrete_colors(clone_meta$CK, c("Yes" = "black", "No" = "grey90"))
+    )
+
+    row_anno <- rowAnnotation(
+        TP53_Status = clone_meta$TP53_Status,
+        IPSS_M      = clone_meta$IPSS_M,
+        WHO         = clone_meta$WHO,
+        ICC         = clone_meta$ICC,
+        CK          = clone_meta$CK,
+        n_cells     = anno_barplot(clone_meta$n_cells, width = unit(1.5, "cm")),
+        `n (%)`     = anno_text(
+            clone_meta$size_label,
+            gp = gpar(fontsize = 7),
+            just = "left",
+            location = unit(0, "npc")
+        ),
+        col = ann_colors,
+        annotation_name_side = "top",
+        annotation_name_rot = 45,
+        annotation_name_gp = gpar(fontsize = 8),
+        simple_anno_size = unit(3, "mm")
+    )
+
+    vaf_col_fun <- colorRamp2(c(0, 0.5, 1), c("white", "orange", "firebrick"))
+
+    # Display-only wrapped labels (matrices/annotations above still keyed on
+    # the original unwrapped `clones` / column names).
+    vaf_mat_display <- vaf_mat
+    rownames(vaf_mat_display) <- wrap_label_two_lines(rownames(vaf_mat))
+    colnames(vaf_mat_display) <- wrap_label_two_lines(colnames(vaf_mat))
+
+    ht_vaf <- Heatmap(
+        vaf_mat_display, name = "VAF", col = vaf_col_fun,
+        cluster_rows = FALSE, cluster_columns = FALSE,
+        row_names_side = "left", column_title = "Variants (VAF)",
+        column_names_rot = 45,
+        column_names_gp = gpar(fontsize = 7, lineheight = 0.85),
+        row_names_gp = gpar(fontsize = 8, lineheight = 0.85),
+        na_col = "grey90",
+        left_annotation = row_anno,
+        row_names_max_width = unit(6, "cm"),
+        column_names_max_height = unit(5, "cm")
+    )
+
+    ht_list <- ht_vaf
+
+    if (!is.null(cna_mat) && ncol(cna_mat) > 0) {
+        cna_mat_display <- cna_mat
+        colnames(cna_mat_display) <- wrap_label_two_lines(colnames(cna_mat))
+
+        # One panel per chromosome: split columns by base chromosome, in
+        # chromosome-numeric order, with a small gap between panels.
+        chr_group <- chr_base(colnames(cna_mat))
+        chr_group_levels <- unique(chr_group)  # already chr-ordered via order_chr_cols()
+        chr_group <- factor(chr_group, levels = chr_group_levels)
+
+        cna_levels <- unique(as.vector(cna_mat))
+        cna_colors <- discrete_colors(cna_levels, c(
+            "WT" = "grey95", "Del" = "steelblue", "Amp" = "firebrick",
+            "cnLOH" = "purple", "Monosomy" = "darkblue", "Trisomy" = "darkred"
+        ))
+        ht_cna <- Heatmap(
+            cna_mat_display, name = "CNA", col = cna_colors,
+            cluster_rows = FALSE, cluster_columns = FALSE,
+            cluster_column_slices = FALSE,
+            column_split = chr_group,
+            column_gap = unit(1.5, "mm"),
+            column_title = "%s",
+            column_title_gp = gpar(fontsize = 8, fontface = "bold"),
+            column_title_rot = 0,
+            show_row_names = FALSE,
+            column_names_rot = 45,
+            column_names_gp = gpar(fontsize = 7, lineheight = 0.85),
+            na_col = "white",
+            column_names_max_height = unit(5, "cm")
+        )
+        ht_list <- ht_list + ht_cna
+    }
+
+    draw(
+        ht_list,
+        column_title = sample_id,
+        merge_legend = TRUE,
+        heatmap_legend_side = "right",
+        annotation_legend_side = "right",
+        padding = unit(c(2, 2, 8, 2), "mm")
+    )
+
+    invisible(ht_list)
+}
+
+# ---- Run for every sample (in-session only, no export) ------------------------
+samples <- sort(unique(combined_dna_pro$Sample))
+# for (s in samples) {
+#     plot_sample_clonal_heatmap(combined_dna_pro, sample_id = s)
+#     if (interactive()) readline(prompt = paste0(s, " — press [Enter] for next sample"))
+# }
+```
+
+## - TP53 co-occurrence heatmaps and co-mutation frequencies (exported)
+
+Per sample, saved to `Additional/Comutations`: a heatmap (columns are single cells grouped by called clone, rows are the curated variants, coloured by genotype) and a pairwise co-mutation frequency matrix that includes every curated variant, poorly genotyped ones too.
+
+```{r}
+# ============================================================
+# Per-sample TP53 co-occurrence heatmap (cells x curated variants)
+# ============================================================
+# Columns : clone-assigned cells of the sample, split by clone (WT first, then by
+#           size) and ordered by cell type within each clone.
+# Rows    : curated variants of the sample, TP53 variants on top.
+# Top     : Clone, clone-level TP53 status, per-cell TP53 call, cell type.
+# Right   : number of mutant cells in the whole sample.
+suppressPackageStartupMessages({
+    library(ComplexHeatmap)
+    library(circlize)
+    library(grid)
+    library(ggplot2)
+    library(patchwork)
+})
+
+stopifnot(
+    exists("combined_dna_pro"), exists("DNA_data_list"), exists("resolution_summary"),
+    all(c("Clone", "TP53", "TP53_Status") %in% colnames(combined_dna_pro@meta.data))
+)
+
+comut_dir <- "/project/meadlab/shared/02__Projects/02b__Tapestri/results/figures/Additional/Comutations"
+dir.create(comut_dir, recursive = TRUE, showWarnings = FALSE)
+
+COOC_CELLTYPE_COL    <- "Celltype_revised_refined"
+COOC_MIN_CLONE_CELLS <- 5       # clones smaller than this are not shown
+COOC_BODY_W_MM       <- 170     # width of the genotype matrix
+COOC_ROW_H_MM        <- 9       # height of one variant row
+COOC_PAGE_W_IN       <- 15
+
+cooc_geno_cols       <- c("WT" = "#D2E3F0", "HET" = "#F8BD5F", "HOM" = "#B8242F", "Missing" = "#9E9E9E")
+cooc_cell_tp53_cols  <- c("WT" = "#D2E3F0", "MUT" = "#FF003F", "nGT" = "#9E9E9E")
+cooc_clone_tp53_cols <- c("WT" = "#D2E3F0", "Mono-allelic" = "#F8BD5F", "Bi-allelic" = "#B8242F",
+                          "Unknown" = "#9E9E9E")
+cooc_clone_pal       <- c("#C1121F", "#F28E2B", "#2A9D8F", "#6A4C93",
+                          "#E9C46A", "#1D6FA3", "#8D5524", "#E76F9B")
+
+# Cell-type colours (Fig 1C palette)
+cooc_ct_cols <- c(
+    "B cell"          = "#B07AA1",
+    "Plasma cell"     = "#8CD17D",
+    "CD14+ monocyte"  = "#F28E2B",
+    "CD16+ monocyte"  = "#FFBE7D",
+    "Mono/Macrophage" = "#5A5A5A",
+    "CD4+ T cell"     = "#9D7660",
+    "CD8+ T cell"     = "#514DAD",
+    "cDC"             = "#F1CE63",
+    "pDC"             = "#86BCB6",
+    "NK cell"         = "#FABFD2",
+    "Erythroblast"    = "#E15759",
+    "HSPC"            = "#4E79A7",
+    "Other T cell"    = "#BAB0AC",
+    "Unknown"         = "#CCCCCC"
+)
+
+# Short variant names, e.g. "TP53 R175H" (cDNA when there is no amino acid change)
+cooc_lab <- resolution_summary[!is.na(resolution_summary$variant_id), , drop = FALSE]
+cooc_lab$label <- build_label(cooc_lab$gene, cooc_lab$cdna, cooc_lab$aa_change, cooc_lab$variant_id)
+cooc_lab$short <- paste(cooc_lab$gene, ifelse(is.na(cooc_lab$aa_change), cooc_lab$cdna, cooc_lab$aa_change))
+
+cooc_wrap <- function(x, width = 30) {
+    vapply(strwrap(gsub("_", " ", x), width = width, simplify = FALSE),
+           paste, character(1), collapse = "\n")
+}
+
+cooc_mode <- function(x) {
+    x <- x[!is.na(x) & x != ""]
+    if (length(x) == 0) return(NA_character_)
+    ux <- unique(x)
+    ux[which.max(tabulate(match(x, ux)))]
+}
+
+# Page height for a sample, from its number of variant rows
+cooc_page_h <- function(s) max(5.5, COOC_ROW_H_MM * ncol(DNA_data_list[[s]]) / 25.4 + 3.4)
+
+plot_sample_cooccurrence <- function(s) {
+    g         <- DNA_data_list[[s]]
+    cells_all <- intersect(rownames(g), colnames(combined_dna_pro))
+    if (length(cells_all) == 0) return(NULL)
+
+    gm <- as.matrix(g[cells_all, , drop = FALSE])       # cells x variants, 0/1/2/3
+    storage.mode(gm) <- "integer"
+    ls    <- cooc_lab[cooc_lab$sample_id == s, , drop = FALSE]
+    short <- ls$short[match(colnames(gm), ls$label)]
+    short[is.na(short)] <- colnames(gm)[is.na(short)]
+    colnames(gm) <- make.unique(short, sep = " #")
+    is_tp53 <- grepl("^TP53 ", colnames(gm))
+
+    called <- !is.na(gm) & gm >= 0L & gm <= 2L
+    mutant <- called & gm >= 1L
+    n_mut  <- colSums(mutant)                            # mutant cells in the whole sample
+
+    # ---- Cells shown: clone-assigned, grouped by clone, ordered by cell type -----
+    meta <- combined_dna_pro@meta.data[cells_all, , drop = FALSE]
+    cl   <- as.character(meta$Clone)
+    cl[!is.na(cl) & cl == ""] <- NA
+    tab  <- table(cl)
+    keep <- names(tab)[tab >= COOC_MIN_CLONE_CELLS]
+    if (length(keep) == 0) return(NULL)
+    clone_levels <- c(intersect("WT", keep),
+                      setdiff(names(sort(tab[keep], decreasing = TRUE)), "WT"))
+
+    ct <- as.character(meta[[COOC_CELLTYPE_COL]])
+    ct[is.na(ct)] <- "Unknown"
+
+    show <- which(!is.na(cl) & cl %in% keep)
+    show <- show[order(match(cl[show], clone_levels), match(ct[show], names(cooc_ct_cols)))]
+
+    # ---- Genotype matrix: variants x cells ---------------------------------------
+    lab <- c("WT", "HET", "HOM")[as.vector(gm[show, , drop = FALSE]) + 1L]   # 3 or NA -> NA
+    lab[is.na(lab)] <- "Missing"
+    mat <- t(matrix(lab, nrow = length(show),
+                    dimnames = list(cells_all[show], colnames(gm))))
+    geno_present <- intersect(names(cooc_geno_cols), unique(as.vector(mat)))
+
+    # ---- Column annotations ----------------------------------------------------------
+    cl_show <- cl[show]
+
+    clone_disp <- setNames(
+        paste0(cooc_wrap(clone_levels), " (n=", as.integer(tab[clone_levels]), ")"), clone_levels
+    )
+    mutant_clones <- setdiff(clone_levels, "WT")
+    pal <- cooc_clone_pal
+    if (length(mutant_clones) > length(pal)) pal <- scales::hue_pal()(length(mutant_clones))
+    clone_cols <- c("WT" = "#9DB8CC", setNames(pal[seq_along(mutant_clones)], mutant_clones))
+    clone_cols <- setNames(unname(clone_cols[clone_levels]), unname(clone_disp))
+
+    # Clone-level TP53 status = most frequent per-cell TP53_Status within the clone
+    status     <- as.character(meta$TP53_Status)
+    clone_tp53 <- vapply(clone_levels, function(k) {
+        m <- cooc_mode(status[!is.na(cl) & cl == k])
+        if (is.na(m)) return("Unknown")
+        switch(m, "WT" = "WT", "Single-Hit" = "Mono-allelic", "Multi-Hit" = "Bi-allelic", "Unknown")
+    }, character(1))
+    clone_tp53_show <- unname(clone_tp53[cl_show])
+
+    cell_tp53 <- as.character(meta$TP53)[show]
+    cell_tp53[is.na(cell_tp53)] <- "nGT"
+
+    ct_show <- ct[show]
+    ct_cols <- cooc_ct_cols[intersect(names(cooc_ct_cols), unique(ct_show))]
+    ct_miss <- setdiff(unique(ct_show), names(ct_cols))
+    if (length(ct_miss) > 0) ct_cols <- c(ct_cols, setNames(scales::hue_pal()(length(ct_miss)), ct_miss))
+
+    clone_tp53_cols <- cooc_clone_tp53_cols[intersect(names(cooc_clone_tp53_cols), unique(clone_tp53_show))]
+    cell_tp53_cols  <- cooc_cell_tp53_cols[intersect(names(cooc_cell_tp53_cols), unique(cell_tp53))]
+
+    top <- HeatmapAnnotation(
+        `Clone`      = unname(clone_disp[cl_show]),
+        `Clone TP53` = clone_tp53_show,
+        `Cell TP53`  = cell_tp53,
+        `Cell type`  = ct_show,
+        col = list(
+            `Clone`      = clone_cols,
+            `Clone TP53` = clone_tp53_cols,
+            `Cell TP53`  = cell_tp53_cols,
+            `Cell type`  = ct_cols
+        ),
+        annotation_legend_param = list(
+            `Clone`      = list(at = unname(clone_disp), labels_gp = gpar(fontsize = 8)),
+            `Clone TP53` = list(at = names(clone_tp53_cols)),
+            `Cell TP53`  = list(at = names(cell_tp53_cols)),
+            `Cell type`  = list(at = names(ct_cols))
+        ),
+        annotation_name_side = "left",
+        annotation_name_gp   = gpar(fontsize = 9),
+        simple_anno_size     = unit(3.5, "mm")
+    )
+
+    # ---- Heatmaps ------------------------------------------------------------------------
+    ht_geno <- Heatmap(
+        mat, name = "Genotype", col = cooc_geno_cols[geno_present],
+        row_split    = droplevels(factor(ifelse(is_tp53, "TP53", "Other"), levels = c("TP53", "Other"))),
+        column_split = factor(cl_show, levels = clone_levels),
+        cluster_rows = FALSE, cluster_columns = FALSE,
+        cluster_row_slices = FALSE, cluster_column_slices = FALSE,
+        show_column_names = FALSE, column_title = NULL,
+        row_names_side = "left", row_names_gp = gpar(fontsize = 9),
+        row_title_gp = gpar(fontsize = 12), row_title_rot = 90,
+        row_gap = unit(2, "mm"), column_gap = unit(1.2, "mm"),
+        top_annotation = top,
+        width  = unit(COOC_BODY_W_MM, "mm"),
+        height = unit(COOC_ROW_H_MM * nrow(mat), "mm"),
+        right_annotation = rowAnnotation(
+            `Mutant cells (n)` = anno_text(
+                format(n_mut, big.mark = ",", trim = TRUE),
+                gp = gpar(fontsize = 8), just = "left", location = unit(1, "mm")
+            ),
+            annotation_name_rot = 45,
+            annotation_name_gp  = gpar(fontsize = 9),
+            show_annotation_name = TRUE
+        ),
+        heatmap_legend_param = list(at = geno_present)
+    )
+
+    draw(
+        ht_geno,
+        column_title    = sprintf("%s  (n = %s cells shown)", s, format(ncol(mat), big.mark = ",")),
+        column_title_gp = gpar(fontsize = 13, fontface = "bold"),
+        merge_legend = TRUE,
+        heatmap_legend_side = "right",
+        annotation_legend_side = "right",
+        padding = unit(c(10, 4, 4, 4), "mm")
+    )
+
+    invisible(list(n_cells = ncol(mat), n_variants = nrow(mat), n_clones = length(clone_levels)))
+}
+
+# ---- Pairwise co-mutation frequencies ----------------------------------------------
+# Every curated variant is included. Each pair has its own denominator (cells
+# genotyped at both variants), so a poorly genotyped variant only lowers the
+# denominator of its own pairs.
+#   diagonal     : mutant cells / cells genotyped at that variant
+#   off-diagonal : cells mutant at both / cells genotyped at both
+plot_sample_comutation_freq <- function(s) {
+    g         <- DNA_data_list[[s]]
+    cells_all <- intersect(rownames(g), colnames(combined_dna_pro))
+    if (length(cells_all) == 0) return(NULL)
+
+    gm <- as.matrix(g[cells_all, , drop = FALSE])
+    storage.mode(gm) <- "integer"
+    ls    <- cooc_lab[cooc_lab$sample_id == s, , drop = FALSE]
+    short <- ls$short[match(colnames(gm), ls$label)]
+    short[is.na(short)] <- colnames(gm)[is.na(short)]
+    colnames(gm) <- make.unique(short, sep = " #")
+
+    vars <- colnames(gm)
+    k    <- length(vars)
+    if (k < 2) return(NULL)                       # a single mutation has no co-mutation
+
+    called <- !is.na(gm) & gm >= 0L & gm <= 2L
+    mutant <- called & gm >= 1L
+    N_both <- crossprod(called * 1)               # cells genotyped at both (diagonal: at that variant)
+    n_both <- crossprod(mutant * 1)               # cells mutant at both   (diagonal: at that variant)
+
+    pairs <- expand.grid(i = seq_len(k), j = seq_len(k))
+    pairs <- pairs[pairs$j <= pairs$i, , drop = FALSE]        # lower triangle + diagonal
+    idx   <- cbind(pairs$i, pairs$j)
+    pairs$mutation_1 <- vars[pairs$i]
+    pairs$mutation_2 <- vars[pairs$j]
+    pairs$n   <- n_both[idx]
+    pairs$N   <- N_both[idx]
+    pairs$pct <- ifelse(pairs$N > 0, 100 * pairs$n / pairs$N, NA_real_)
+    pairs$label <- ifelse(
+        pairs$N > 0,
+        sprintf("%s/%s\n(%.1f%%)", format(pairs$n, big.mark = ",", trim = TRUE),
+                format(pairs$N, big.mark = ",", trim = TRUE), pairs$pct),
+        "0/0"
+    )
+    pairs$txt <- ifelse(!is.na(pairs$pct) & pairs$pct > 55, "light", "dark")
+    pairs$y   <- factor(pairs$mutation_1, levels = rev(vars))
+    pairs$x   <- factor(pairs$mutation_2, levels = vars)
+
+    fig <- ggplot(pairs, aes(x = x, y = y)) +
+        geom_tile(aes(fill = pct), colour = "white", linewidth = 1.2) +
+        geom_text(aes(label = label, colour = txt), size = 3, lineheight = 0.9, show.legend = FALSE) +
+        scale_fill_gradient(low = "#F3F6F9", high = "#B8242F", limits = c(0, 100),
+                            na.value = "grey92", name = "% of cells") +
+        scale_colour_manual(values = c("light" = "white", "dark" = "black")) +
+        scale_x_discrete(drop = FALSE) +
+        scale_y_discrete(drop = FALSE) +
+        coord_equal() +
+        labs(
+            x = NULL, y = NULL,
+            title    = paste0(s, ": co-mutation frequencies"),
+            subtitle = paste0("Diagonal: mutant / genotyped at that mutation\n",
+                              "Other tiles: mutant at both / genotyped at both")
+        ) +
+        theme_minimal(base_size = 11) +
+        theme(
+            plot.title    = element_text(face = "bold"),
+            plot.subtitle = element_text(size = 9, colour = "grey30"),
+            panel.grid    = element_blank(),
+            axis.text.x   = element_text(colour = "black", angle = 35, hjust = 1),
+            axis.text.y   = element_text(colour = "black")
+        )
+
+    stub <- file.path(comut_dir, paste0(s, "_comutation_frequencies"))
+    ggsave(paste0(stub, ".pdf"), plot = fig, device = cairo_pdf, limitsize = FALSE,
+           width = 4.6 + 1.25 * k, height = 2.6 + 1.0 * k)
+    write.csv(pairs[, c("mutation_1", "mutation_2", "n", "N", "pct")],
+              paste0(stub, ".csv"), row.names = FALSE)
+
+    invisible(list(n_variants = k, n_cells = length(cells_all)))
+}
+
+# ---- Export: every sample is attempted and its outcome reported -------------------
+cooc_log <- do.call(rbind, lapply(names(DNA_data_list), function(s) {
+    out_file <- file.path(comut_dir, paste0(s, "_TP53_cooccurrence_heatmap.pdf"))
+    status <- "saved"; detail <- ""
+
+    grDevices::cairo_pdf(out_file, width = COOC_PAGE_W_IN, height = cooc_page_h(s))
+    res <- tryCatch(plot_sample_cooccurrence(s), error = function(e) e)
+    grDevices::dev.off()
+
+    if (inherits(res, "error")) {
+        status <- "error";   detail <- conditionMessage(res)
+    } else if (is.null(res)) {
+        status <- "skipped"; detail <- "no cells, or no clone with enough cells"
+    } else {
+        detail <- sprintf("%d cells, %d variants, %d clones", res$n_cells, res$n_variants, res$n_clones)
+    }
+    if (status != "saved") unlink(out_file)     # do not leave an empty PDF
+
+    data.frame(sample = s, status = status, detail = detail, stringsAsFactors = FALSE)
+}))
+
+freq_log <- do.call(rbind, lapply(names(DNA_data_list), function(s) {
+    res <- tryCatch(plot_sample_comutation_freq(s), error = function(e) e)
+    if (inherits(res, "error")) {
+        data.frame(sample = s, status = "error", detail = conditionMessage(res), stringsAsFactors = FALSE)
+    } else if (is.null(res)) {
+        data.frame(sample = s, status = "skipped", detail = "fewer than two curated mutations",
+                   stringsAsFactors = FALSE)
+    } else {
+        data.frame(sample = s, status = "saved",
+                   detail = sprintf("%d mutations, %d cells", res$n_variants, res$n_cells),
+                   stringsAsFactors = FALSE)
+    }
+}))
+
+cat("\n===== Co-occurrence heatmaps =====\n")
+print(cooc_log, row.names = FALSE, right = FALSE)
+cat("\n===== Co-mutation frequencies =====\n")
+print(freq_log, row.names = FALSE, right = FALSE)
+cat("\nFiles now in", comut_dir, ":\n")
+print(list.files(comut_dir))
+```
+
+# 11. Viz
+
+## - Panel 1D
+
+```{r}
+combined_dna_pro_no_ngt <- subset(combined_dna_pro, cells = WhichCells(combined_dna_pro, expression = TP53 %in% c('WT', 'MUT')))
+```
+
+```{r}
+# ============================================================
+# Build the ADT embedding + sketch subsets for combined_dna_pro
+# ============================================================
+DefaultAssay(combined_dna_pro_no_ngt) <- 'ADT'
+combined_dna_pro_no_ngt <- NormalizeData(combined_dna_pro_no_ngt, normalization.method = 'CLR', margin = 2)
+combined_dna_pro_no_ngt <- ScaleData(combined_dna_pro_no_ngt)
+
+set.seed(123)
+combined_dna_pro_no_ngt <- RunPCA(combined_dna_pro_no_ngt, features = rownames(combined_dna_pro_no_ngt@assays$ADT))
+
+set.seed(123)
+combined_dna_pro_no_ngt <- RunHarmony(combined_dna_pro_no_ngt,
+                               group.by.vars = c('Sample'), dims.use = 1:15)
+
+# TP53 can be "WT", "MUT", "nGT", or NA (see the TP53-status derivation
+# chunk); only WT/MUT are meaningful comparison groups here.
+combined_dna_pro_no_ngt_WT  <- subset(combined_dna_pro_no_ngt, cells = WhichCells(combined_dna_pro_no_ngt, expression = TP53 %in% 'WT'))
+combined_dna_pro_no_ngt_MUT <- subset(combined_dna_pro_no_ngt, cells = WhichCells(combined_dna_pro_no_ngt, expression = TP53 %in% 'MUT'))
+
+combined_dna_pro_no_ngt_WT <- SketchData(
+    object          = combined_dna_pro_no_ngt_WT,
+    ncells          = min(table(combined_dna_pro_no_ngt$Condition)),
+    method          = "LeverageScore",
+    features        = rownames(combined_dna_pro_no_ngt),
+    sketched.assay  = "sketch"
+)
+combined_dna_pro_no_ngt_WT <- subset(combined_dna_pro_no_ngt_WT, cells = colnames(combined_dna_pro_no_ngt_WT@assays$sketch$counts))
+
+combined_dna_pro_no_ngt_MUT <- SketchData(
+    object          = combined_dna_pro_no_ngt_MUT,
+    ncells          = min(table(combined_dna_pro_no_ngt$Condition)),
+    method          = "LeverageScore",
+    features        = rownames(combined_dna_pro_no_ngt),
+    sketched.assay  = "sketch"
+)
+combined_dna_pro_no_ngt_MUT <- subset(combined_dna_pro_no_ngt_MUT, cells = colnames(combined_dna_pro_no_ngt_MUT@assays$sketch$counts))
+```
+
+```{r}
+suppressPackageStartupMessages({
+    library(Seurat)
+    library(ggplot2)
+    library(colorspace)
+    library(MASS)
+})
+
+# ============================================================
+# Helpers: non-overlapping cluster outlines + on-cluster labels
+# ============================================================
+
+# point-in-polygon (ray casting) for one point
+.pip <- function(px, py, x, y) {
+    j <- c(length(x), seq_len(length(x) - 1))
+    sum(((y > py) != (y[j] > py)) & (px < (x[j] - x) * (py - y) / (y[j] - y) + x)) %% 2 == 1
+}
+
+# separable box blur (k odd) for a matrix
+.blur <- function(m, k) {
+    if (k <= 1) return(m)
+    f <- rep(1 / k, k)
+    m <- apply(m, 2, function(v) { r <- stats::filter(v, f, sides = 2); r[is.na(r)] <- 0; r })
+    t(apply(m, 1, function(v) { r <- stats::filter(v, f, sides = 2); r[is.na(r)] <- 0; r }))
+}
+
+# Territory map: every grid pixel goes to the cell type whose density (scaled by that
+# type's own coverage threshold) is highest there, if above threshold. Outlines are
+# drawn from these disjoint territories, shrunk slightly -> they never overlap.
+#  bw       : KDE bandwidth as fraction of embedding span (lower = tighter to shape)
+#  coverage : fraction of each type's cells inside its outline (before competition)
+#  gap      : blur width in pixels controlling the gap between neighbouring outlines
+#  min_frac : drop fragments smaller than this fraction of the type's largest piece
+#  by_count : FALSE = each group is judged against its own density (rare groups keep a
+#             territory; right for cell types). TRUE = a pixel goes to the group with the
+#             most cells there (plain local majority; right for e.g. MUT vs WT).
+territory_outlines <- function(df, types, bw = 0.045, coverage = 0.95, n_grid = 300,
+                               gap = 5, min_frac = 0.15, max_cells = 6000, by_count = FALSE) {
+    rng  <- apply(df[, c("x", "y")], 2, range)
+    span <- mean(diff(rng)); pad <- 0.1 * span
+    lims <- c(rng[, 1] + c(-pad, pad), rng[, 2] + c(-pad, pad))
+    S <- list(); W <- list(); gx <- gy <- NULL
+    for (ct in types) {
+        xy <- as.matrix(df[df$Celltype == ct, c("x", "y")])
+        if (nrow(xy) < 15) next
+        n_all <- nrow(xy)
+        if (nrow(xy) > max_cells) xy <- xy[sample(nrow(xy), max_cells), ]
+        k  <- MASS::kde2d(xy[, 1], xy[, 2], h = rep(bw * span, 2), n = n_grid, lims = lims)
+        ix <- findInterval(xy[, 1], k$x, all.inside = TRUE)
+        iy <- findInterval(xy[, 2], k$y, all.inside = TRUE)
+        S[[ct]] <- k$z / quantile(k$z[cbind(ix, iy)], 1 - coverage)   # >= 1 means "inside"
+        W[[ct]] <- if (by_count) k$z * n_all else S[[ct]]             # what groups compete on
+        gx <- k$x; gy <- k$y
+    }
+    arr   <- simplify2array(S)                       # n_grid x n_grid x n_types
+    best  <- apply(simplify2array(W), c(1, 2), which.max)
+
+    out <- list(); anchors <- list()
+    for (t in seq_along(S)) {
+        ct   <- names(S)[t]
+        mask <- (best == t & arr[, , t] >= 1) * 1
+        if (!any(mask > 0)) next
+        sm <- .blur(mask, gap)
+        cl <- grDevices::contourLines(gx, gy, sm, levels = 0.75)   # >0.5 => inset from border
+        if (!length(cl)) next
+        area <- vapply(cl, function(c) abs(sum(c$x * c(c$y[-1], c$y[1]) -
+                                               c$y * c(c$x[-1], c$x[1]))) / 2, 0)
+        cl <- cl[area >= max(area) * min_frac]
+        out[[ct]] <- do.call(rbind, lapply(seq_along(cl), function(i)
+            data.frame(x = cl[[i]]$x, y = cl[[i]]$y, group = paste(ct, i, sep = "__"), Celltype = ct)))
+        # label anchor: most interior point of the largest piece (erode until it vanishes)
+        big  <- cl[[which.max(area[area >= max(area) * min_frac])]]
+        pxy  <- which(mask > 0, arr.ind = TRUE)
+        keep <- mapply(function(i, j) .pip(gx[i], gy[j], big$x, big$y), pxy[, 1], pxy[, 2])
+        core <- matrix(0, nrow(mask), ncol(mask)); core[pxy[keep, , drop = FALSE]] <- 1
+        repeat {
+            er <- (.blur(core, 3) > 0.999) * 1
+            if (sum(er) == 0) break
+            core <- er
+        }
+        w <- colMeans(which(core > 0, arr.ind = TRUE))
+        anchors[[ct]] <- data.frame(Celltype = ct, lx = approx(seq_along(gx), gx, w[1])$y,
+                                    ly = approx(seq_along(gy), gy, w[2])$y)
+    }
+    list(outlines = do.call(rbind, out), anchors = do.call(rbind, anchors))
+}
+
+# ---- label placement ---------------------------------------------------------
+# Real width (inches) of bold labels at font_size, measured on a Cairo device when
+# available so it matches cairo_pdf / PNG output.
+.text_width_in <- function(labels, font_size) {
+    f <- tempfile(fileext = ".pdf")
+    if (isTRUE(capabilities("cairo"))) grDevices::cairo_pdf(f) else grDevices::pdf(NULL)
+    on.exit({ grDevices::dev.off(); unlink(f) })
+    grid::pushViewport(grid::viewport(gp = grid::gpar(fontsize = font_size, fontface = "bold")))
+    vapply(labels, function(l) grid::convertWidth(grid::stringWidth(l), "inches", valueOnly = TRUE), 0)
+}
+
+# TRUE if a w x h box centred at (cx, cy) lies inside polygon (px, py)
+.box_in_poly <- function(cx, cy, w, h, px, py) {
+    xs <- cx + c(-1, 0, 1, -1, 1, -1, 0, 1) * w / 2
+    ys <- cy + c(-1, -1, -1, 0, 0, 1, 1, 1) * h / 2
+    all(mapply(function(x, y) .pip(x, y, px, py), xs, ys))
+}
+
+# Layers: non-overlapping dashed outlines, plus labels:
+#   * LARGE cluster  -> label at the centre of the cluster (no arrow)
+#   * small cluster  -> label on the nearest empty background + arrow to its outline
+# A type is "large" if it holds >= direct_min of all cells AND at least min_fit of its
+# label box fits inside its outline. force_arrow / force_direct override per cell type.
+# Arrow labels may sit on top of OTHER clusters (never their own), close to their target.
+#  fig_w : figure width (in), used to size label boxes in data units
+# Returned list carries attr "xlim"/"ylim"/"aspect" (use with coord_equal + figure height).
+outline_label_layers <- function(df, label_types, label_cols, fig_w, font_size = 9,
+                                 bw = 0.045, coverage = 0.95, gap = 5, outline_lwd = 0.55,
+                                 direct_min = 0.04, min_fit = 0.7, side_pad = 0.10,
+                                 force_arrow = character(0), force_direct = character(0),
+                                 by_count = FALSE, min_frac = 0.15,
+                                 outline_darken = 0.45, label_darken = 0.45,
+                                 show_outline = TRUE) {
+    tr   <- territory_outlines(df, label_types, bw = bw, coverage = coverage, gap = gap,
+                               by_count = by_count, min_frac = min_frac)
+    outl <- tr$outlines
+    labs <- tr$anchors                                   # Celltype, lx, ly = cluster centre
+
+    rng  <- apply(df[, c("x", "y")], 2, range)
+    xr   <- diff(rng[, 1]); yr <- diff(rng[, 2]); span <- mean(c(xr, yr))
+
+    # x-limits are fixed up front so the data-units-per-inch scale is known exactly
+    # (figure width sets the scale, height follows); labels must stay inside them.
+    xlim <- rng[, 1] + c(-1, 1) * side_pad * xr
+    upi  <- diff(xlim) / (fig_w - 16 / 72)                 # 8 pt plot margin each side
+    pad_pt <- 0.25 * font_size                             # label padding (also used in geom_label)
+    labs$w <- (.text_width_in(labs$Celltype, font_size) + 2 * pad_pt / 72) * upi
+    h    <- (0.95 * font_size + 2 * pad_pt) / 72 * upi
+    lgap <- 0.012 * span
+
+    # ---- 1) which types get a centred label --------------------------------
+    frac <- as.numeric(table(df$Celltype)[labs$Celltype]) / nrow(df)
+    labs$mode <- "arrow"
+    bx <- rep(seq(-0.5, 0.5, length.out = 7), 3); by <- rep(c(-0.5, 0, 0.5), each = 7)
+    for (i in order(frac, decreasing = TRUE)) {
+        ct <- labs$Celltype[i]; w <- labs$w[i]
+        if (ct %in% force_arrow || (frac[i] < direct_min && !(ct %in% force_direct))) next
+        o <- outl[outl$Celltype == ct, ]
+        o <- o[o$group == names(which.max(table(o$group))), ]           # main piece
+        inside <- function(cx, cy) mean(mapply(function(x, y) .pip(x, y, o$x, o$y),
+                                               cx + bx * w, cy + by * h))
+        cand <- rbind(c(labs$lx[i], labs$ly[i]),
+                      as.matrix(expand.grid(seq(min(o$x), max(o$x), length.out = 14),
+                                            seq(min(o$y), max(o$y), length.out = 14))))
+        prev <- labs[labs$mode == "direct", ]
+        free <- vapply(seq_len(nrow(cand)), function(n) !any(
+            abs(prev$lx - cand[n, 1]) < (prev$w + w) / 2 * 1.05 & abs(prev$ly - cand[n, 2]) < h * 1.2), TRUE)
+        cand <- cand[free, , drop = FALSE]
+        fit  <- vapply(seq_len(nrow(cand)), function(n) inside(cand[n, 1], cand[n, 2]), 0)
+        dist <- sqrt((cand[, 1] - labs$lx[i])^2 + (cand[, 2] - labs$ly[i])^2) / span
+        b <- which.max(fit - 0.5 * dist)                 # best fit, staying near the centre
+        if (fit[b] >= min_fit || ct %in% force_direct) {
+            labs$mode[i] <- "direct"; labs$lx[i] <- cand[b, 1]; labs$ly[i] <- cand[b, 2]
+        }
+    }
+
+    # ---- 2) arrow labels: nearest empty spot, leader avoiding other cells ----
+    pad <- 0.3 * span; cs <- span / 200
+    x0 <- rng[1, 1] - pad; y0 <- rng[1, 2] - pad
+    nx <- ceiling((xr + 2 * pad) / cs); ny <- ceiling((yr + 2 * pad) / cs)
+    gi <- function(x) pmin(pmax(floor((x - x0) / cs) + 1, 1), nx)
+    gj <- function(y) pmin(pmax(floor((y - y0) / cs) + 1, 1), ny)
+    grid_of <- function(x, y) matrix(tabulate((gj(y) - 1) * nx + gi(x), nx * ny), nx, ny)
+    integral <- function(M) rbind(0, cbind(0, t(apply(apply(M, 2, cumsum), 1, cumsum))))
+    G_all <- grid_of(df$x, df$y)
+    obst  <- matrix(0, nx, ny)                           # label boxes + leaders already placed
+    add_box <- function(cx, cy, w) {
+        obst[gi(cx - w / 2):gi(cx + w / 2), gj(cy - h / 2):gj(cy + h / 2)] <<- 1 }
+    for (i in which(labs$mode == "direct")) add_box(labs$lx[i], labs$ly[i], labs$w[i])
+
+    labs$ox <- labs$oy <- labs$bx <- labs$by <- NA_real_
+    ctr <- colMeans(rng)
+    small <- labs$Celltype[labs$mode == "arrow"]
+    arrow_ids <- which(labs$mode == "arrow")
+    arrow_ids <- arrow_ids[order((labs$lx[arrow_ids] - ctr[1])^2 + (labs$ly[arrow_ids] - ctr[2])^2)]
+    boxsum <- function(I, cand, hx, hy)
+        I[cbind(cand$ix + hx + 1, cand$iy + hy + 1)] - I[cbind(cand$ix - hx, cand$iy + hy + 1)] -
+        I[cbind(cand$ix + hx + 1, cand$iy - hy)]     + I[cbind(cand$ix - hx, cand$iy - hy)]
+    for (i in arrow_ids) {                               # most central (hardest) first
+        ct <- labs$Celltype[i]; w <- labs$w[i]
+        o  <- outl[outl$Celltype == ct, ]; o <- o[seq(1, nrow(o), by = 2), ]
+        hx <- ceiling((w / 2 + lgap) / cs); hy <- ceiling((h / 2 + lgap) / cs)
+        cand <- expand.grid(ix = seq(hx + 1, nx - hx, by = 2), iy = seq(hy + 1, ny - hy, by = 2))
+        own <- df$Celltype == ct
+        oth_small <- df$Celltype %in% setdiff(small, ct)
+        # hard rules: not on its own cells, not on another label / arrow
+        bad <- boxsum(integral(grid_of(df$x[own], df$y[own]) + 1000 * obst), cand, hx, hy)
+        cand <- cand[bad <= 1, ]
+        if (!nrow(cand)) { labs$mode[i] <- "direct"; next }
+        n_px <- (2 * hx + 1) * (2 * hy + 1)
+        cand$cover  <- boxsum(integral((G_all > 0) * 1), cand, hx, hy) / n_px       # cells hidden
+        cand$csmall <- boxsum(integral((grid_of(df$x[oth_small], df$y[oth_small]) > 0) * 1),
+                              cand, hx, hy) / n_px                                  # small types hidden
+        cand$x <- x0 + (cand$ix - 0.5) * cs; cand$y <- y0 + (cand$iy - 0.5) * cs
+        cand <- cand[cand$x - w / 2 >= xlim[1] & cand$x + w / 2 <= xlim[2], ]   # stay in frame
+        if (!nrow(cand)) { labs$mode[i] <- "direct"; next }
+        d2 <- outer(cand$x, o$x, "-")^2 + outer(cand$y, o$y, "-")^2
+        k  <- max.col(-d2, ties.method = "first")
+        cand$tx <- o$x[k]; cand$ty <- o$y[k]             # arrow tip on the outline
+        cand$sx <- pmin(pmax(cand$tx, cand$x - w / 2), cand$x + w / 2)   # start: nearest point
+        cand$sy <- pmin(pmax(cand$ty, cand$y - h / 2), cand$y + h / 2)   # on the label box
+        cand$len <- sqrt((cand$sx - cand$tx)^2 + (cand$sy - cand$ty)^2)
+        cand <- cand[cand$len >= 0.04 * span, ]
+        if (!nrow(cand)) { labs$mode[i] <- "direct"; next }
+        cand <- cand[order(cand$len)[seq_len(min(600, nrow(cand)))], ]
+        q <- seq(0.05, 1, length.out = 30)
+        cross <- vapply(seq_len(nrow(cand)), function(n) sum(obst[cbind(
+            gi(cand$tx[n] + (cand$sx[n] - cand$tx[n]) * q),
+            gj(cand$ty[n] + (cand$sy[n] - cand$ty[n]) * q))]), 0)
+        # short arrow first; mild preference for empty background; keep small types visible
+        b <- cand[which.min(100 * cand$len / span + 6 * cand$cover + 60 * cand$csmall + 200 * cross), ]
+        labs$lx[i] <- b$x; labs$ly[i] <- b$y
+        labs$ox[i] <- b$tx; labs$oy[i] <- b$ty
+        # arrow starts INSIDE the label box (the label is drawn on top), so the arrow
+        # always touches its label even if the rendered box is a little smaller than estimated
+        labs$bx[i] <- pmin(pmax(b$tx, b$x - 0.3 * w), b$x + 0.3 * w)
+        labs$by[i] <- pmin(pmax(b$ty, b$y - 0.2 * h), b$y + 0.2 * h)
+        add_box(b$x, b$y, w)
+        qq <- seq(0, 1, length.out = 100)
+        obst[cbind(gi(b$tx + (b$sx - b$tx) * qq), gj(b$ty + (b$sy - b$ty) * qq))] <- 1
+    }
+
+    # outline_darken = 0 draws outlines in exactly label_cols; label text can stay darker
+    outl$dark <- colorspace::darken(label_cols[outl$Celltype], amount = outline_darken)
+    labs$dark <- colorspace::darken(label_cols[labs$Celltype], amount = label_darken)
+    dl <- labs[labs$mode == "direct", ]; al <- labs[labs$mode == "arrow", ]
+    cat("Centred labels:", paste(dl$Celltype, collapse = ", "), "\n")
+    cat("Arrow labels:  ", paste(al$Celltype, collapse = ", "), "\n")
+
+    ylim <- range(c(df$y, labs$ly - h / 2, labs$ly + h / 2)) + c(-0.02, 0.02) * yr
+
+    lab_layer <- function(d, fill, lwd) geom_label(
+        data = d, aes(lx, ly, label = Celltype), inherit.aes = FALSE, colour = d$dark,
+        fill = fill, fontface = "bold", size = font_size / .pt, label.size = lwd,
+        label.r = unit(0.3 * font_size, "pt"), label.padding = unit(pad_pt, "pt"))
+    # show_outline = FALSE: regions are still computed (they position the labels) but not drawn
+    layers <- if (!show_outline) list() else list(
+        geom_path(data = outl, aes(x, y, group = group), inherit.aes = FALSE,
+                  colour = "white", linewidth = outline_lwd * 2, alpha = 0.6, lineend = "round"),
+        geom_path(data = outl, aes(x, y, group = group), inherit.aes = FALSE,
+                  colour = outl$dark, linewidth = outline_lwd, linetype = "32", lineend = "round"))
+    if (nrow(al)) layers <- c(layers, list(
+        geom_segment(data = al, aes(x = bx, y = by, xend = ox, yend = oy), inherit.aes = FALSE,
+                     colour = "white", linewidth = 1.9, alpha = 0.95, lineend = "round"),
+        geom_segment(data = al, aes(x = bx, y = by, xend = ox, yend = oy), inherit.aes = FALSE,
+                     colour = al$dark, linewidth = 0.6, linejoin = "mitre",
+                     arrow = arrow(length = unit(0.16, "cm"), type = "closed", angle = 25)),
+        lab_layer(al, "white", 0.45)))
+    if (nrow(dl)) layers <- c(layers, list(lab_layer(dl, scales::alpha("white", 0.88), 0)))
+    attr(layers, "xlim") <- xlim; attr(layers, "ylim") <- ylim
+    attr(layers, "aspect") <- diff(ylim) / diff(xlim)
+    layers
+}
+
+# ============================================================
+# Panel 1D: UMAP coloured by TP53 status (WT vs MUT only)
+# ============================================================
+# Restrict to WT/MUT explicitly rather than letting factor(levels=c("WT","MUT"))
+# silently coerce "nGT" (and any stray NA) to NA — that would both drop points
+# from the plot without comment and make the printed WT/MUT counts wrong.
+wt_mut_cells <- colnames(combined_dna_pro_no_ngt)[combined_dna_pro_no_ngt$TP53 %in% c("WT", "MUT")]
+
+umap_df <- as.data.frame(Embeddings(combined_dna_pro_no_ngt, "umap")[wt_mut_cells, 1:2, drop = FALSE])
+colnames(umap_df) <- c("x", "y")   # Seurat v4 = UMAP_1, v5 = umap_1 -> normalise
+umap_df$TP53 <- factor(combined_dna_pro_no_ngt$TP53[wt_mut_cells], levels = c("WT", "MUT"))
+
+message("Plotting ", sum(umap_df$TP53 == "WT"), " WT cells and ",
+        sum(umap_df$TP53 == "MUT"), " MUT cells (",
+        sum(combined_dna_pro_no_ngt$TP53 %in% "nGT", na.rm = TRUE), " nGT and ",
+        sum(is.na(combined_dna_pro_no_ngt$TP53)), " NA cells excluded).")
+
+# Draw order (no downsampling either way, so WT vs MUT abundance is preserved):
+#   "random"   : all cells shuffled, neither status systematically on top (default)
+#   "majority" : cells sitting where their own status is the local majority are drawn on
+#                top, strays underneath -> cleaner regions, but understates mixing
+DRAW_ORDER <- "random"
+set.seed(123)
+if (DRAW_ORDER == "majority") {
+    n_bin <- 120
+    bx <- cut(umap_df$x, n_bin, labels = FALSE); by <- cut(umap_df$y, n_bin, labels = FALSE)
+    dens <- simplify2array(lapply(levels(umap_df$TP53), function(st) {
+        m <- umap_df$TP53 == st
+        .blur(matrix(tabulate((by[m] - 1) * n_bin + bx[m], n_bin^2), n_bin, n_bin), 3) }))
+    is_major <- apply(dens, c(1, 2), which.max)[cbind(bx, by)] == as.integer(umap_df$TP53)
+    umap_plot_df <- umap_df[order(is_major, runif(nrow(umap_df))), , drop = FALSE]   # strays first
+} else {
+    umap_plot_df <- umap_df[sample(nrow(umap_df)), , drop = FALSE]
+}
+
+# Aesthetic maps
+tp53_color_map       <- c("WT" = "#d2e3f0", "MUT" = "#ff003f")  # fill
+tp53_color_map_light <- c("WT" = "#98c1d9", "MUT" = "#800f2f")  # point border
+
+# ------------------------------------------------------------
+# Opacity
+#   "fixed"    : default. Every cell fully opaque, so red is always the same red and blue
+#                the same blue. Translucent red over translucent blue blends to pink/mauve,
+#                which is what made the previous versions hard to read.
+#   "celltype" : each cell gets the alpha of its cell type from Fig 1C (kept as an option)
+# ------------------------------------------------------------
+ALPHA_MODE <- "fixed"
+TP53_ALPHA <- c("WT" = 1, "MUT" = 1)
+
+if (ALPHA_MODE == "celltype") {
+    CELLTYPE_COL <- "Celltype_revised_refined"
+    celltype_1e  <- tryCatch(combined_dna_pro_no_ngt[[CELLTYPE_COL, drop = TRUE]][match(
+                                 wt_mut_cells, colnames(combined_dna_pro_no_ngt))],
+                             error = function(e) NULL)
+    if (is.null(celltype_1e)) stop("Column '", CELLTYPE_COL, "' not found in combined_dna_pro_no_ngt")
+    celltype_1e <- as.character(celltype_1e)
+
+    if (exists("alpha_map") && all(unique(celltype_1e) %in% names(alpha_map))) {
+        alpha_1d <- alpha_map
+        message("Using alpha_map from Fig 1C.")
+    } else {
+        ALPHA_RANGE <- c(0.28, 0.95); RARE_FRAC <- 0.03
+        ct_all    <- if (exists("combined")) as.character(combined[[CELLTYPE_COL, drop = TRUE]]) else celltype_1e
+        ct_counts <- table(ct_all)
+        ct_rank   <- rank(-ct_counts, ties.method = "average")
+        alpha_1d  <- setNames(ALPHA_RANGE[1] + (ct_rank - 1) / max(length(ct_rank) - 1, 1) * diff(ALPHA_RANGE),
+                              names(ct_counts))
+        alpha_1d[ct_counts / sum(ct_counts) < RARE_FRAC] <- 1
+        message("alpha_map from Fig 1C not found -> recomputed with the Fig 1C rule.")
+    }
+    stopifnot(all(unique(celltype_1e) %in% names(alpha_1d)))
+    umap_df$alpha <- unname(alpha_1d[celltype_1e])
+    cat("Alpha by cell type used in Fig 1D:\n"); print(round(sort(alpha_1d), 3))
+} else {
+    umap_df$alpha <- unname(TP53_ALPHA[as.character(umap_df$TP53)])
+}
+umap_plot_df$alpha <- umap_df[rownames(umap_plot_df), "alpha"]
+
+POINT_SIZE   <- 2.4    # same as Fig 1C
+POINT_STROKE <- 0.3
+RASTER_DPI   <- 600    # points rasterised in the PDFs; outlines, arrows, text stay vector
+
+point_layer <- geom_point(
+    aes(fill = TP53, color = TP53, alpha = alpha),
+    shape = 21, size = POINT_SIZE, stroke = POINT_STROKE
+)
+if (requireNamespace("ggrastr", quietly = TRUE)) {
+    point_layer <- ggrastr::rasterise(point_layer, dpi = RASTER_DPI)
+} else {
+    warning("ggrastr not installed -> points stay vector. install.packages('ggrastr') to rasterise.")
+}
+
+p <- ggplot(umap_plot_df, aes(x = x, y = y)) +
+    point_layer +
+    scale_fill_manual(values = tp53_color_map) +
+    scale_color_manual(values = tp53_color_map_light) +
+    scale_alpha_identity(guide = "none") +
+    theme_void(base_size = 12) +
+    theme(
+        plot.margin     = margin(10, 10, 10, 10),
+        legend.position = "bottom",
+        legend.text     = element_text(size = 9),
+        legend.title    = element_blank(),
+        legend.key.size = unit(0.9, "lines"),
+        legend.margin   = margin(t = 6)
+    ) +
+    guides(
+        color = "none",
+        alpha = "none",
+        fill  = guide_legend(ncol = 2, override.aes = list(size = 4, stroke = 0.3, alpha = 1))
+    )
+
+p_no_legend <- p + theme(legend.position = "none")
+
+# ============================================================
+# Labelled version (no outlines)
+# ============================================================
+# Outlines are NOT drawn. Regions where one status outnumbers the other (local majority,
+# by_count = TRUE) are still computed, only to place one "TP53 MUT" / "TP53 WT" label on
+# a region dominated by that status.
+OUT_W <- 7
+tp53_labels     <- c("WT" = "TP53 WT", "MUT" = "TP53 MUT")
+# Label colours (darkened for the text): MUT = its fill red, WT = its point-border blue.
+tp53_label_cols <- c("TP53 WT" = unname(tp53_color_map_light["WT"]),
+                     "TP53 MUT" = unname(tp53_color_map["MUT"]))
+LEGEND_H <- 0.5    # inches added below the UMAP for the legend (UMAP size / ratio unchanged)
+
+outline_df <- data.frame(x = umap_df$x, y = umap_df$y,
+                         Celltype = factor(tp53_labels[as.character(umap_df$TP53)],
+                                           levels = unname(tp53_labels)))
+set.seed(1)
+ol_layers <- outline_label_layers(outline_df, levels(outline_df$Celltype), tp53_label_cols,
+                                  fig_w = OUT_W, font_size = 13,
+                                  bw = 0.045, coverage = 0.95, gap = 5,
+                                  by_count = TRUE, min_frac = 0.10,
+                                  label_darken = 0.45, show_outline = FALSE)
+# Height = UMAP height (from the layout) + room for the legend, so adding the legend
+# does not shrink or distort the UMAP; coord_equal keeps the 1:1 axis ratio.
+OUT_H <- OUT_W * attr(ol_layers, "aspect") + LEGEND_H
+p_labelled <- p + ol_layers +
+    coord_equal(xlim = attr(ol_layers, "xlim"), ylim = attr(ol_layers, "ylim"),
+                expand = FALSE, clip = "off") +
+    theme(plot.margin = margin(8, 8, 8, 8), legend.position = "bottom",
+          legend.text = element_text(size = 11), legend.margin = margin(t = 2, b = 0),
+          legend.box.spacing = unit(4, "pt"))
+
+# ============================================================
+# Save
+# ============================================================
+fig_dir <- file.path(local_wd_folder, "results/figures")
+dir.create(file.path(fig_dir, "Additional"), recursive = TRUE, showWarnings = FALSE)
+
+ggsave(file.path(fig_dir, "Fig_1D.pdf"), plot = p, width = 6.25, height = 5.75, device = cairo_pdf)
+ggsave(file.path(fig_dir, "Fig_1D.png"), plot = p_no_legend, width = 6.25, height = 5.75, dpi = 300, bg = "white")
+ggsave(file.path(fig_dir, "Fig_1D_labelled.pdf"), plot = p_labelled, width = OUT_W, height = OUT_H, device = cairo_pdf)
+ggsave(file.path(fig_dir, "Fig_1D_labelled.png"), plot = p_labelled, width = OUT_W, height = OUT_H, dpi = 300, bg = "white")
+
+ggsave(file.path(fig_dir, "Additional/Fig_1D_no_legend.pdf"),
+       plot = p_no_legend, width = 5.5, height = 5, device = cairo_pdf)
+ggsave(file.path(fig_dir, "Additional/Fig_1D_no_legend.png"),
+       plot = p_no_legend, width = 5.5, height = 5, dpi = 300, bg = "white")
+```
+
+## - Panel S2
+
+```{r}
+library(dplyr)
+library(ggplot2)
+
+tp53_color_map <- c("WT" = "#d2e3f0", "MUT" = "#ff003f")
+
+df <- as.data.frame(table(
+  TP53 = combined_dna_pro_no_ngt$TP53,
+  Celltype = combined_dna_pro_no_ngt$Celltype_revised_refined
+))
+
+plot_df <- df %>%
+  group_by(Celltype) %>%
+  mutate(pct = 100 * Freq / sum(Freq)) %>%
+  ungroup() %>%
+  mutate(TP53 = factor(TP53, levels = c("WT", "MUT")))
+
+# order cell types by %MUT descending (top of plot = highest MUT burden)
+celltype_order <- plot_df %>%
+  filter(TP53 == "MUT") %>%
+  arrange(desc(pct)) %>%
+  pull(Celltype)
+
+plot_df$Celltype <- factor(plot_df$Celltype, levels = rev(celltype_order))
+
+p <- ggplot(plot_df, aes(x = pct, y = Celltype, fill = TP53)) +
+  geom_col(width = 0.8) +
+  scale_fill_manual(values = tp53_color_map) +
+  scale_x_continuous(limits = c(0, 100), expand = c(0, 0),
+                      breaks = seq(0, 100, 25)) +
+  labs(x = "% of cells", y = NULL, fill = "TP53") +
+  theme_minimal(base_size = 12) +
+  theme(
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.text.y = element_text(color = "black"),
+    legend.position = "top"
+  )
+
+p
+
+pdf(file = file.path(local_wd_folder, "results/figures/Fig_S2.pdf"),
+    width = 6, height = 6)
+print(p)
+dev.off()
+```
+
+## - Panel 1E
+
+- For this analysis we did not use patients from MDS010 (PT17, PT18) as CD3 depleted with no HTOs
+- PT20 Baseline HTO+ are whole MNCs, HTO- are depleted (but the depletion didn't work)
+- PT19 HTO+ cells are whole MNCs
+- Rest is whole MNCs
+
+```{r}
+# ============================================================
+# HTO-positive barcodes for PT19/PT20 (whole/unfractionated MNCs)
+# ============================================================
+PT19_whole_mncs_barcodes <- read.csv('/project/meadlab/shared/02__Projects/02b__Tapestri/resources/HTO_barcodes/PT19_MDS011_HTO_positive_barcodes.csv')$barcode
+PT19_whole_mncs_barcodes <- paste0('PT_ID19.', PT19_whole_mncs_barcodes, '_PT19')
+
+PT20_whole_mncs_barcodes <- read.csv('/project/meadlab/shared/02__Projects/02b__Tapestri/resources/HTO_barcodes/PT20_pMDS001_HTO_positive_barcodes.csv')$barcode
+PT20_whole_mncs_barcodes <- paste0('PT_ID20.', PT20_whole_mncs_barcodes, '_PT20')
+
+# Verify the constructed names actually exist in combined_dna_pro_no_ngt before using
+# them for subset() — Seurat's subset() silently drops unmatched cell names
+# rather than erroring, so a barcode-format mismatch (e.g. 'PT_ID19.<bc>_PT19'
+# vs the 'PT19.PT19_<bc>_PT19' form used elsewhere in this pipeline) would
+# otherwise pass unnoticed and quietly exclude these patients' HTO+ cells.
+n_pt19_matched <- sum(PT19_whole_mncs_barcodes %in% colnames(combined_dna_pro_no_ngt))
+n_pt20_matched <- sum(PT20_whole_mncs_barcodes %in% colnames(combined_dna_pro_no_ngt))
+
+message("PT19 HTO+ barcodes matched: ", n_pt19_matched, " / ", length(PT19_whole_mncs_barcodes))
+message("PT20 HTO+ barcodes matched: ", n_pt20_matched, " / ", length(PT20_whole_mncs_barcodes))
+
+if (n_pt19_matched == 0 || n_pt20_matched == 0) {
+    stop(
+        "None of the constructed PT19/PT20 barcodes matched colnames(combined_dna_pro_no_ngt). ",
+        "Example expected: ", PT19_whole_mncs_barcodes[1],
+        " | example actual colname: ", grep("PT19", colnames(combined_dna_pro_no_ngt), value = TRUE)[1],
+        ". The barcode-construction format (prefix/suffix) likely needs to be ",
+        "changed to match combined_dna_pro_no_ngt's actual naming convention."
+    )
+}
+```
+
+```{r}
+# ============================================================
+# Build the bone-marrow MNC subset and re-embed
+# ============================================================
+combined_dna_pro_no_ngt_bm_mncs_unfractionated <- subset(
+    combined_dna_pro_no_ngt,
+    cells = c(
+        PT19_whole_mncs_barcodes, PT20_whole_mncs_barcodes,
+        WhichCells(
+            combined_dna_pro_no_ngt,
+            expression = Sample %in% setdiff(
+                unique(na.omit(combined_dna_pro_no_ngt$Sample)),
+                c("PT17", "PT18", "PT20", "PT19")
+            )
+        )
+    )
+)
+
+DefaultAssay(combined_dna_pro_no_ngt_bm_mncs_unfractionated) <- "ADT"
+
+combined_dna_pro_no_ngt_bm_mncs_unfractionated <- NormalizeData(
+    combined_dna_pro_no_ngt_bm_mncs_unfractionated, normalization.method = 'CLR', margin = 2
+)
+combined_dna_pro_no_ngt_bm_mncs_unfractionated <- ScaleData(combined_dna_pro_no_ngt_bm_mncs_unfractionated)
+
+set.seed(123)
+combined_dna_pro_no_ngt_bm_mncs_unfractionated <- RunPCA(
+    combined_dna_pro_no_ngt_bm_mncs_unfractionated,
+    features = rownames(combined_dna_pro_no_ngt_bm_mncs_unfractionated@assays$ADT)
+)
+ElbowPlot(combined_dna_pro_no_ngt_bm_mncs_unfractionated)
+
+set.seed(123)
+combined_dna_pro_no_ngt_bm_mncs_unfractionated <- RunHarmony(
+    combined_dna_pro_no_ngt_bm_mncs_unfractionated,
+    group.by.vars = c('Sample'), dims.use = 1:15
+)
+```
+
+```{r}
+# ============================================================
+# Build the Milo object
+# ============================================================
+library(miloR)
+library(SingleCellExperiment)
+
+# LayerData() rather than @counts/@data: robust if this Seurat object (or any
+# ancestor it was subset from) has been converted to the Assay5 structure,
+# where @counts can silently return something other than what's expected.
+adt_counts <- LayerData(combined_dna_pro_no_ngt_bm_mncs_unfractionated, assay = "ADT", layer = "counts")
+adt_data   <- LayerData(combined_dna_pro_no_ngt_bm_mncs_unfractionated, assay = "ADT", layer = "data")
+
+set.seed(123)
+SCE_bm_MNCs <- SingleCellExperiment(
+    assays = list(counts = adt_counts, logcounts = adt_data),
+    colData = combined_dna_pro_no_ngt_bm_mncs_unfractionated@meta.data,
+    reducedDims = SimpleList(
+        PCA  = combined_dna_pro_no_ngt_bm_mncs_unfractionated@reductions$harmony@cell.embeddings,
+        UMAP = combined_dna_pro_no_ngt_bm_mncs_unfractionated@reductions$umap@cell.embeddings
+    )
+)
+
+BM_MNCs_milo <- Milo(SCE_bm_MNCs)
+BM_MNCs_milo
+```
+
+```{r}
+# ============================================================
+# Neighbourhoods, counting, distances
+# ============================================================
+BM_MNCs_milo <- buildGraph(BM_MNCs_milo, k = 20, d = 15, reduced.dim = "PCA")
+BM_MNCs_milo <- makeNhoods(BM_MNCs_milo, prop = 0.20, k = 20, d = 15,
+                           refined = TRUE, reduced_dims = "PCA")
+
+plotNhoodSizeHist(BM_MNCs_milo)
+```
+
+```{r}
+# Composite per-donor-per-genotype sample ID: WT and MUT cells from the same
+# patient are treated as separate "samples" for this within-patient clonal
+# abundance comparison.
+colData(BM_MNCs_milo)$Donor_TP53 <- paste0(
+    colData(BM_MNCs_milo)$Donor, "_",
+    colData(BM_MNCs_milo)$TP53
+)
+
+BM_MNCs_milo <- countCells(
+    BM_MNCs_milo,
+    meta.data = as.data.frame(colData(BM_MNCs_milo)),
+    sample = "Donor_TP53"
+)
+
+BM_MNCs_milo <- calcNhoodDistance(BM_MNCs_milo, d = 15, reduced.dim = "PCA")
+```
+
+```{r}
+# ============================================================
+# Design matrix: one row per Donor_TP53 pseudo-sample
+# ============================================================
+BM_MNCs_design <- data.frame(colData(BM_MNCs_milo))[, c("Donor_TP53", "Donor", "TP53")]
+
+# Keep Donor_TP53 as the composite — do NOT overwrite it with Donor
+BM_MNCs_design <- BM_MNCs_design[!duplicated(BM_MNCs_design$Donor_TP53), ]
+rownames(BM_MNCs_design) <- BM_MNCs_design$Donor_TP53
+
+BM_MNCs_design$TP53  <- factor(BM_MNCs_design$TP53, levels = c("WT", "MUT"))
+BM_MNCs_design$Donor <- factor(BM_MNCs_design$Donor)
+
+# Align design rows to the count-matrix columns explicitly (robust against ordering)
+BM_MNCs_design <- BM_MNCs_design[colnames(nhoodCounts(BM_MNCs_milo)), , drop = FALSE]
+
+# Show which donors have a WT group, a MUT group, or both.
+print(table(BM_MNCs_design$Donor, BM_MNCs_design$TP53))
+
+# ---- Test ---------------------------------------------------------------------
+# NOTE: the model is ~ TP53 only. Donor is in the design table, but it is NOT
+# a covariate in the formula. Use ~ Donor + TP53 to block on Donor.
+da_results <- testNhoods(
+    BM_MNCs_milo,
+    design = ~ TP53,
+    design.df = BM_MNCs_design,
+    reduced.dim = "PCA",
+    fdr.weighting = "graph-overlap"
+)
+```
+
+```{r}
+# ============================================================
+# Annotate neighbourhoods and order cell types
+# ============================================================
+da_results <- annotateNhoods(
+    BM_MNCs_milo, da_results, coldata_col = "Celltype_revised_refined"
+)
+
+da_results$Celltype_revised_refined <- factor(
+    da_results$Celltype_revised_refined,
+    levels = rev(c(
+        "HSPC", "Erythroblast", "CD14+ monocyte", "CD16+ monocyte", "Mono/Macrophage",
+        "cDC", "pDC", "NK cell", "Plasma cell", "B cell", "CD4+ T cell", "CD8+ T cell", "Other T cell"
+    ))
+)
+```
+
+```{r}
+# ============================================================
+# Figure 1E: horizontal beeswarm of neighbourhood logFC
+# (cell types along x with HSPC on the left, logFC on y)
+# ============================================================
+# theme_classic() replaces ggprism::theme_prism(): older ggprism releases are not
+# compatible with ggplot2 >= 4.0 ("`%+replace%` requires two theme objects").
+# The axis settings below give the same Prism look (thick axes, outward ticks).
+
+da.res <- da_results
+group.by <- "Celltype_revised_refined"
+
+# Left-to-right order of cell types on the x axis
+celltype_order <- c(
+    "HSPC", "Erythroblast", "CD14+ monocyte", "CD16+ monocyte", "Mono/Macrophage",
+    "cDC", "pDC", "NK cell", "Plasma cell", "B cell", "CD4+ T cell", "CD8+ T cell", "Other T cell"
+)
+
+da.res <- da.res %>%
+    mutate(group_by = as.character(.data[[group.by]])) %>%
+    filter(!is.na(group_by))
+
+alpha <- 0.10
+
+# Keep only cell types that have neighbourhoods; anything not in celltype_order goes last
+present_types  <- unique(da.res$group_by)
+ordered_levels <- c(intersect(celltype_order, present_types),
+                    sort(setdiff(present_types, celltype_order)))
+
+da.res <- da.res %>%
+    mutate(
+        group_by     = factor(group_by, levels = ordered_levels),
+        is_expanded  = SpatialFDR < alpha,
+        logFC_color  = ifelse(is_expanded, logFC, NA_real_)
+    )
+
+# ---- Direction arrows right of the panel: up = more in TP53-MUT, down = more in TP53-WT
+arrow_cols <- c("MUT" = "#800f2f", "WT" = "#98c1d9")   # TP53 point-border colours (Fig 1D)
+n_lv    <- length(ordered_levels)
+y_rng   <- range(da.res$logFC, na.rm = TRUE)
+y_gap   <- 0.04 * diff(y_rng)                          # space around 0 between the two arrows
+arrow_x <- n_lv + 1.05                                 # arrows sit outside the panel (clip off)
+text_x  <- arrow_x - 0.35                              # labels just left of the arrows
+x_lims  <- c(0.4, n_lv + 0.6)                          # panel range (arrows are not inside it)
+
+BM_MNCs_plot <-
+    ggplot(
+        da.res %>% arrange(group_by),
+        aes(x = group_by, y = logFC, color = logFC_color)
+    ) +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "black", linewidth = 0.5) +
+    ggbeeswarm::geom_quasirandom(size = 0.7) +
+    annotate("segment", x = arrow_x, xend = arrow_x, y = y_gap, yend = 0.9 * y_rng[2],
+             colour = arrow_cols[["MUT"]], linewidth = 1.6,
+             arrow = arrow(length = unit(0.25, "cm"), type = "closed")) +
+    annotate("segment", x = arrow_x, xend = arrow_x, y = -y_gap, yend = 0.9 * y_rng[1],
+             colour = arrow_cols[["WT"]], linewidth = 1.6,
+             arrow = arrow(length = unit(0.25, "cm"), type = "closed")) +
+    annotate("text", x = text_x, y = 0.45 * y_rng[2], label = "MUT", angle = 90, size = 4) +
+    annotate("text", x = text_x, y = 0.45 * y_rng[1], label = "WT",  angle = 90, size = 4) +
+    scale_x_discrete(limits = ordered_levels, drop = FALSE) +
+    coord_cartesian(xlim = x_lims, clip = "off") +
+    scale_color_gradientn(
+        colours = rev(c(
+            '#590d22', '#a4133c', '#BC162E', '#ff8fa3',
+            '#A7C7E7', '#6FA3D6', '#3A7CC5', '#1A5294'
+        )),
+        na.value = "grey80"
+    ) +
+    guides(color = "none") +
+    theme_classic(base_size = 12, base_family = "sans") +
+    theme(
+        axis.line         = element_line(colour = "black", linewidth = 0.8),
+        axis.ticks        = element_line(colour = "black", linewidth = 0.8),
+        axis.ticks.length = unit(0.2, "cm"),
+        panel.grid.major  = element_blank(),
+        panel.grid.minor  = element_blank(),
+        panel.background  = element_blank(),
+        panel.border      = element_blank(),
+        plot.title        = element_text(hjust = 0.5, size = 12),
+        plot.subtitle     = element_text(hjust = 0.5, size = 12),
+        axis.line.y.left  = element_line(color = "black"),
+        axis.line.x       = element_line(color = "black"),
+        axis.title        = element_text(size = 12),
+        axis.text.x       = element_text(size = 10, colour = "black",
+                                         angle = 45, hjust = 1, vjust = 1),
+        axis.text.y       = element_text(size = 10, colour = "black"),
+        legend.position   = "none",
+        plot.margin       = margin(8, 45, 8, 20)    # right margin holds the arrows
+    ) +
+    ylab(expression(paste("Log Fold Change"))) +
+    xlab('')
+
+BM_MNCs_plot
+
+dir.create(file.path(local_wd_folder, "results/figures"), recursive = TRUE, showWarnings = FALSE)
+
+pdf(file = file.path(local_wd_folder, "results/figures/Fig_1E.pdf"), width = 7, height = 3.75)
+print(BM_MNCs_plot)
+dev.off()
+```

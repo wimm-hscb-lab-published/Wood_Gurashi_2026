@@ -1,0 +1,1918 @@
+---
+title: "Additional lineage and clonal analyses"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+date: "2026-11-25"
+---
+
+Shared setup first (integrated object, clone-level *TP53* classification, and whole bone-marrow MNC
+cell selection), followed by step-by-step analyses of mutation and clone lineage distributions,
+inter-sample consistency, and single-cell variant allele frequencies (VAFs). Each analysis step
+writes its outputs to its own subfolder under `results/figures/Additional/`. With
+`clean_out_dirs <- TRUE`, that subfolder is emptied at the start of the step so it only holds files
+from the latest run. By default only figures (PDF and PNG) are written; set `export_tables <- TRUE`
+to also write CSV summary tables.
+
+# 1. Setup
+
+```{r setup, include=TRUE}
+local_wd_folder <- dirname(dirname(dirname(rstudioapi::getSourceEditorContext()$path)))
+knitr::opts_knit$set(root.dir = local_wd_folder)
+knitr::opts_chunk$set(warning = FALSE, dpi = 150)
+```
+
+```{r}
+set.seed(123, kind = "Mersenne-Twister", normal.kind = "Inversion")
+options(Seurat.object.assay.version = "v3")
+
+suppressPackageStartupMessages({
+  library(Seurat)
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+  library(patchwork)
+})
+
+# ---- Parameters ---------------------------------------------------------------
+exclude_followup  <- FALSE  # TRUE drops PT15_FU / PT20_FU so each patient counts once
+use_1F_mnc_subset <- FALSE  # TRUE restricts to the unfractionated-MNC subset of Fig 1F (also drops PT17/PT18)
+
+# Whole BM MNC proportions, applied across analyses:
+#  - in these samples only HTO-positive cells are whole MNCs, so HTO-negative cells are dropped
+hto_only_samples <- c(PT19 = "PT19_MDS011_HTO_positive_barcodes.csv",
+                      PT20 = "PT20_pMDS001_HTO_positive_barcodes.csv")   # NULL = keep all cells
+hto_dir          <- "/project/meadlab/shared/02__Projects/02b__Tapestri/resources/HTO_barcodes"
+#  - these patients were CD3-depleted (proportions altered): kept, and marked with a star in per-patient figures
+cd3_depleted_donors <- c("PT17", "PT18")
+cd3_star_note       <- "* CD3-depleted sample: T cells removed before loading, proportions altered"
+
+clean_out_dirs    <- TRUE   # TRUE: an analysis subfolder is emptied each time its step runs
+export_tables     <- FALSE  # FALSE: only figures (PDF / PNG) are written; TRUE also writes CSV tables
+
+out_root <- file.path(local_wd_folder, "results/figures/Additional")
+dir.create(out_root, recursive = TRUE, showWarnings = FALSE)
+
+class_levels <- c("MDS-LB", "MDS-IB", "AML", "cMDS", "MPN")
+
+celltype_levels <- c("HSPC", "Erythroblast", "CD14+ monocyte", "CD16+ monocyte",
+                     "Mono/Macrophage", "cDC", "pDC", "NK cell", "Plasma cell",
+                     "B cell", "CD4+ T cell", "CD8+ T cell", "Other T cell")
+
+color_map_1d_merged <- c(
+  "B cell"          = "#B07AA1",
+  "Plasma cell"     = "#8CD17D",
+  "CD14+ monocyte"  = "#F28E2B",
+  "CD16+ monocyte"  = "#FFBE7D",
+  "Mono/Macrophage" = "#5A5A5A",
+  "CD4+ T cell"     = "#9D7660",
+  "CD8+ T cell"     = "#514DAD",
+  "cDC"             = "#F1CE63",
+  "pDC"             = "#86BCB6",
+  "NK cell"         = "#FABFD2",
+  "Erythroblast"    = "#E15759",
+  "HSPC"            = "#4E79A7",
+  "Other T cell"    = "#BAB0AC"
+)
+
+# HSPC / myeloid / erythroid group (all other cell types = Non-myeloid)
+hem_types <- c("HSPC", "Erythroblast", "CD14+ monocyte", "CD16+ monocyte", "Mono/Macrophage", "cDC", "pDC")
+stopifnot(all(hem_types %in% celltype_levels),
+          setequal(names(color_map_1d_merged), celltype_levels))
+color_map_1d_merged <- color_map_1d_merged[celltype_levels]
+
+# ---- Shared helpers -----------------------------------------------------------
+save_csv <- function(x, file, ...) {
+  if (isTRUE(export_tables)) utils::write.csv(x, file, ...)
+  invisible(NULL)
+}
+
+init_out_dir <- function(...) {
+  d <- file.path(out_root, ...)
+  dir.create(d, recursive = TRUE, showWarnings = FALSE)
+  root <- normalizePath(out_root, mustWork = TRUE)
+  dn   <- normalizePath(d, mustWork = TRUE)
+  stopifnot(startsWith(dn, paste0(root, .Platform$file.sep)), dn != root)
+  if (clean_out_dirs) {
+    old <- list.files(dn, full.names = TRUE, all.files = FALSE, recursive = FALSE)
+    old <- old[!dir.exists(old)]
+    if (length(old)) {
+      message("Removing ", length(old), " previous file(s) from ", dn)
+      removed <- file.remove(old)
+      if (!all(removed)) warning("Could not remove: ", paste(basename(old[!removed]), collapse = ", "))
+    }
+  }
+  d
+}
+
+save_plot_pair <- function(plot, dir, tag, width, height, limitsize = FALSE) {
+  ggsave(file.path(dir, paste0(tag, ".pdf")), plot, width = width, height = height,
+         device = cairo_pdf, limitsize = limitsize)
+  png_path <- file.path(dir, paste0(tag, ".png"))
+  ggsave(png_path, plot, width = width, height = height,
+         dpi = 300, bg = "white", limitsize = limitsize)
+  png_path
+}
+
+geno_num <- function(x) suppressWarnings(as.numeric(as.character(x)))
+
+# Short mutation label: GENE AA (or cDNA when no protein change) from GENE_cDNA_AA_POS_REF_ALT
+short_mut <- function(col) {
+  parts <- strsplit(sub("\\.[0-9]+$", "", col), "_", fixed = TRUE)[[1]]
+  core  <- head(parts, -3)
+  aa    <- tail(core, 1)
+  cdna  <- paste(core[-c(1, length(core))], collapse = "_")
+  paste(core[1], if (!is.na(aa) && aa != "NA" && length(core) >= 3) aa else cdna)
+}
+
+# Readable clone label: "TP53_R110H_Het_TET2_R550Ter_Het" -> "TP53 R110H (Het)<sep>TET2 R550Ter (Het)"
+pretty_clone <- function(x, sep = "\n") {
+  if (is.na(x) || x %in% c("WT", "Other")) return(x)
+  tok <- strsplit(x, "_", fixed = TRUE)[[1]]
+  out <- character(0); grp <- character(0)
+  for (t in tok) {
+    if (t %in% c("Het", "Hom", "Hem")) {
+      if (length(grp)) out <- c(out, sprintf("%s %s (%s)", grp[1], paste(grp[-1], collapse = ", "), t))
+      grp <- character(0)
+    } else grp <- c(grp, t)
+  }
+  if (length(grp)) out <- c(out, paste(grp[1], paste(grp[-1], collapse = ", ")))
+  paste(trimws(out), collapse = sep)
+}
+
+label_text_col <- function(hex) {
+  ifelse(colSums(col2rgb(hex) * c(0.299, 0.587, 0.114)) / 255 < 0.55, "white", "black")
+}
+
+spread_labels <- function(x, gap, lo = 2, hi = 98) {
+  n <- length(x); if (n == 0) return(x)
+  y <- pmin(pmax(x, lo), hi)
+  for (i in seq_len(n)[-1]) y[i] <- max(y[i], y[i - 1] + gap)
+  if (y[n] > hi) {
+    y[n] <- hi
+    for (i in rev(seq_len(n - 1))) y[i] <- min(y[i], y[i + 1] - gap)
+  }
+  y
+}
+
+rast_layer <- function(layer, dpi = 600) {
+  if (requireNamespace("ggrastr", quietly = TRUE)) ggrastr::rasterise(layer, dpi = dpi) else layer
+}
+
+bray_curtis <- function(a, b) 0.5 * sum(abs(a / sum(a) - b / sum(b)))
+star_donor  <- function(donor) ifelse(donor %in% cd3_depleted_donors, " *", "")
+cd3_caption <- function(donors) if (any(donors %in% cd3_depleted_donors)) cd3_star_note else NULL
+
+# Horizontal 0-100% stacked composition bar (with optional circle-key bottom legend)
+horiz_comp_bar <- function(cc, ct_here, cols, cols_dark, inside_cut = 10,
+                           min_pct_label = 1, label_gap = 7, legend_ncol = NULL) {
+  cc <- cc %>%
+    mutate(xmax = cumsum(pct), xmin = xmax - pct, x_mid = (xmin + xmax) / 2,
+           label = sprintf("%.0f%%", pct),
+           fill_hex = unname(cols[as.character(Celltype_bar)]),
+           txt_col  = label_text_col(fill_hex))
+  lab_in  <- cc %>% filter(pct >= inside_cut)
+  lab_out <- cc %>% filter(pct >= min_pct_label, pct < inside_cut) %>% arrange(x_mid)
+  lab_out$x_lab <- spread_labels(lab_out$x_mid, gap = label_gap)
+
+  has_leg <- !is.null(legend_ncol)
+  p <- ggplot() +
+    geom_rect(data = cc, aes(xmin = xmin, xmax = xmax, ymin = 0.7, ymax = 1.3, fill = Celltype_bar),
+              colour = "white", linewidth = 0.3, show.legend = FALSE) +
+    { if (has_leg) geom_point(data = cc, aes(x = x_mid, y = 1, fill = Celltype_bar),
+                              shape = 21, size = 0, stroke = 0, alpha = 0) } +
+    geom_text(data = lab_in, aes(x = x_mid, y = 1, label = label),
+              colour = lab_in$txt_col, size = 2.8, fontface = "bold") +
+    geom_segment(data = lab_out, aes(x = x_mid, xend = x_mid, y = 0.7, yend = 0.58),
+                 colour = "grey40", linewidth = 0.3) +
+    geom_segment(data = lab_out, aes(x = x_mid, xend = x_lab, y = 0.58, yend = 0.40),
+                 colour = "grey40", linewidth = 0.3) +
+    geom_text(data = lab_out, aes(x = x_lab, y = 0.36, label = label, colour = Celltype_bar),
+              size = 2.6, vjust = 1, fontface = "bold", show.legend = FALSE) +
+    scale_fill_manual(
+      values = cols[ct_here], limits = ct_here, name = NULL,
+      guide = if (has_leg) {
+        guide_legend(ncol = legend_ncol, byrow = TRUE,
+                     override.aes = list(size = 2.8, stroke = 0.5, alpha = 1,
+                                         colour = unname(cols_dark[ct_here])))
+      } else "none"
+    ) +
+    scale_colour_manual(values = cols_dark[ct_here], limits = ct_here, guide = "none") +
+    scale_x_continuous(limits = c(-3, 103), expand = c(0, 0)) +
+    scale_y_continuous(limits = c(0.1, 1.35), expand = c(0, 0)) +
+    coord_cartesian(clip = "off") +
+    theme_void(base_size = 10) +
+    theme(plot.margin = margin(0, 6, 0, 6))
+
+  if (has_leg) {
+    p <- p + theme(legend.position = "bottom",
+                   legend.text     = element_text(size = 7.2),
+                   legend.key.size = unit(3.2, "mm"),
+                   legend.margin   = margin(t = 4))
+  }
+  p
+}
+```
+
+# 2. Load integrated dataset
+
+Load the integrated single-cell DNA + protein object, assign diagnostic categories per patient,
+prepare the shared UMAP coordinates and cell-type colour palette, and subset cells with a defined
+*TP53* status (`WT` or `MUT`).
+
+```{r}
+combined_dna_pro <- qs::qread(file.path(local_wd_folder, "results/integrated/DNA_Integrated.rds"))
+
+blast_strat <- c(
+  PT01 = "AML",    PT02 = "MDS-IB", PT03 = "MDS-IB", PT04 = "MDS-LB", PT05 = "AML",
+  PT06 = "MDS-LB", PT07 = "AML",    PT08 = "MDS-IB", PT09 = "MDS-LB", PT10 = "MDS-LB",
+  PT11 = "MDS-LB", PT12 = "MDS-IB", PT13 = "MDS-IB", PT14 = "MDS-LB", PT15 = "MDS-LB",
+  PT16 = "MDS-LB", PT17 = "MDS-LB", PT18 = "MDS-LB", PT19 = "MPN",    PT20 = "cMDS"
+)
+
+combined_dna_pro$Blast_based_stratification <- factor(
+  unname(blast_strat[as.character(combined_dna_pro$Donor)]),
+  levels = class_levels
+)
+stopifnot(!anyNA(combined_dna_pro$Blast_based_stratification))
+
+# Shared cell-type palette (extended automatically if unexpected labels exist) and UMAP background
+ct_cols <- color_map_1d_merged
+miss_ct <- setdiff(na.omit(unique(as.character(combined_dna_pro$Celltype_revised_refined))), names(ct_cols))
+if (length(miss_ct)) ct_cols <- c(ct_cols, setNames(scales::hue_pal()(length(miss_ct)), miss_ct))
+ct_cols_dark <- setNames(colorspace::darken(ct_cols, amount = 0.5), names(ct_cols))
+
+umap_bg <- as.data.frame(Embeddings(combined_dna_pro, "umap")[, 1:2])
+colnames(umap_bg) <- c("UMAP_1", "UMAP_2")
+xl_umap <- range(umap_bg$UMAP_1)
+yl_umap <- range(umap_bg$UMAP_2)
+
+# TP53 WT/MUT cells only
+combined_dna_pro_no_ngt <- subset(
+  combined_dna_pro,
+  cells = colnames(combined_dna_pro)[combined_dna_pro$TP53 %in% c("WT", "MUT")]
+)
+
+md <- combined_dna_pro_no_ngt@meta.data %>%
+  mutate(cell     = rownames(.),
+         TP53     = factor(TP53, levels = c("WT", "MUT")),
+         Class    = Blast_based_stratification,
+         Celltype = factor(Celltype_revised_refined,
+                           levels = union(intersect(celltype_levels, unique(Celltype_revised_refined)),
+                                          sort(unique(as.character(Celltype_revised_refined))))))
+
+table(md$Class, md$TP53)
+```
+
+# 3. Clone-level TP53 classification
+
+Each cell receives a *TP53* hit category from its single-cell genotype (HET = 1 hit, HOM/HEM = 2
+hits, plus 1 extra hit when accompanied by a 17p / chr17 deletion, cnLOH, or monosomy). Each DNA
+clone (`Clone`) is then assigned the majority category among its genotyped cells (`WT` clones are
+always `WT`), preventing single-cell allele dropout at *TP53* from altering a clone's allelic call.
+
+```{r}
+clone_levels <- c("Mono-allelic", "Double hit", "Bi-Allelic\nMulti-Hit")
+
+tp53_var_cols <- setdiff(grep("^TP53_", colnames(md), value = TRUE),
+                         c("TP53_Status", "TP53_Het_count", "TP53_Hem_flag"))
+g_tp53 <- as.matrix(md[, tp53_var_cols, drop = FALSE])
+suppressWarnings(storage.mode(g_tp53) <- "numeric")
+hits <- rowSums(g_tp53 == 1, na.rm = TRUE) + 2 * rowSums(g_tp53 == 2, na.rm = TRUE)
+
+chr17_cols <- intersect(c("chr17p", "chr17"), colnames(md))
+loss17 <- if (length(chr17_cols) > 0) {
+  rowSums(sapply(chr17_cols, function(cc) md[[cc]] %in% c("Del", "cnLOH", "Monosomy"))) > 0
+} else rep(FALSE, nrow(md))
+message("17p columns used for extra hit: ", if (length(chr17_cols)) paste(chr17_cols, collapse = ", ") else "none")
+
+hits_total <- hits + ifelse(hits > 0 & loss17, 1, 0)
+md$TP53_clone <- factor(case_when(md$TP53 == "WT"  ~ "WT",
+                                  hits_total == 1  ~ clone_levels[1],
+                                  hits_total == 2  ~ clone_levels[2],
+                                  hits_total >= 3  ~ clone_levels[3],
+                                  TRUE             ~ NA_character_),
+                        levels = c("WT", clone_levels))
+print(table(md$TP53, gsub("\n", " ", md$TP53_clone), useNA = "ifany"))
+
+stopifnot("Clone" %in% colnames(md))
+
+clone_call <- md %>%
+  filter(!is.na(Clone), !is.na(TP53_clone)) %>%
+  dplyr::count(Donor, Clone, TP53_clone) %>%
+  group_by(Donor, Clone) %>%
+  mutate(n_clone_cells = sum(n), call_frac = n / n_clone_cells) %>%
+  slice_max(n, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  transmute(Donor, Clone,
+            Clone_TP53 = factor(ifelse(Clone == "WT", "WT", as.character(TP53_clone)),
+                                levels = levels(md$TP53_clone)),
+            n_clone_cells, call_frac = round(call_frac, 2))
+stopifnot(!anyDuplicated(clone_call[, c("Donor", "Clone")]))
+knitr::kable(clone_call %>% arrange(Donor, Clone) %>% mutate(Clone_TP53 = gsub("\n", " ", Clone_TP53)),
+             caption = "Clone-level TP53 call (call_frac = share of the clone's genotyped cells with that category)")
+```
+
+# 4. Whole bone-marrow MNC cell selection
+
+To represent whole bone-marrow mononuclear cell (MNC) proportions consistently, HTO-negative cells
+from HTO-multiplexed samples (`PT19` and `PT20`, where only HTO-positive cells represent whole
+MNCs) are excluded from downstream analyses. `PT17` and `PT18` underwent CD3 depletion prior to
+loading; they are retained and marked with an asterisk wherever samples or patients are shown
+individually.
+
+```{r}
+read_hto_cells <- function(smp, csv_name) {
+  bc <- read.csv(file.path(hto_dir, csv_name))$barcode
+  paste0("PT_ID", sub("^PT", "", smp), ".", bc, "_", smp)
+}
+
+hto_negative_cells <- character(0)
+if (!is.null(hto_only_samples)) {
+  smp_all <- as.character(combined_dna_pro$Sample)
+  for (smp in names(hto_only_samples)) {
+    keep  <- read_hto_cells(smp, hto_only_samples[[smp]])
+    all_s <- colnames(combined_dna_pro)[smp_all == smp]
+    n_hit <- sum(all_s %in% keep)
+    message(smp, ": ", n_hit, " / ", length(all_s), " cells are HTO+ and kept (", length(keep), " HTO+ barcodes)")
+    if (length(all_s) > 0 && n_hit == 0)
+      stop("HTO barcodes do not match cell names of ", smp, ". Example expected: ", keep[1],
+           " | actual: ", all_s[1])
+    hto_negative_cells <- c(hto_negative_cells, setdiff(all_s, keep))
+  }
+}
+message("HTO-negative cells dropped from every analysis: ", length(hto_negative_cells))
+
+stats_cells <- setdiff(md$cell, hto_negative_cells)
+
+if (exclude_followup) {
+  stats_cells <- stats_cells[!grepl("FU", md[stats_cells, "Sample"])]
+}
+
+if (use_1F_mnc_subset) {
+  pt19_hto <- read_hto_cells("PT19", "PT19_MDS011_HTO_positive_barcodes.csv")
+  pt20_hto <- read_hto_cells("PT20", "PT20_pMDS001_HTO_positive_barcodes.csv")
+  message("PT19 HTO+ matched: ", sum(pt19_hto %in% md$cell), " / ", length(pt19_hto))
+  message("PT20 HTO+ matched: ", sum(pt20_hto %in% md$cell), " / ", length(pt20_hto))
+  if (sum(pt19_hto %in% md$cell) == 0 || sum(pt20_hto %in% md$cell) == 0)
+    stop("HTO barcodes do not match cell names — check prefix/suffix format.")
+
+  mnc_cells <- c(pt19_hto, pt20_hto, md$cell[!md$Sample %in% c("PT17", "PT18", "PT19", "PT20")])
+  stats_cells <- intersect(stats_cells, mnc_cells)
+}
+
+md_stats <- md[stats_cells, , drop = FALSE]
+
+md_stats %>% distinct(Class, Donor) %>% dplyr::count(Class, name = "n_patients")
+table(md_stats$Class, md_stats$TP53)
+```
+
+# 5. Lineage localization of specific gene mutations
+
+Explore which hematopoietic cell populations harbour mutations in a target gene (`gene_var`,
+default `ASXL1` in `PT17`). All cells genotyped as heterozygous or homozygous mutant for the gene
+in the selected patient(s) are highlighted by cell type on the integrated UMAP (all other cells in
+grey), paired with a horizontal stacked bar showing the lineage breakdown of the mutant cells.
+
+```{r}
+out_dir_var <- init_out_dir("05_Variant_lineage_localization")
+```
+
+```{r, fig.width=4.4, fig.height=6.3, out.width="38%", fig.align="center"}
+# ---- Parameters -------------------------------------------------------------------
+gene_var          <- "ASXL1"     # gene whose mutant cells are shown
+patients_var      <- c("PT17")   # patients shown; NULL = every patient with mutant cells
+min_cells_var     <- 1           # patients with fewer mutant cells are listed but not plotted
+pt_size_var       <- 2.4         # point size of highlighted cells
+legend_ncol_var   <- 3           # legend columns below the stacked bar
+max_cols_var      <- 4           # panels per row in a composite figure
+min_pct_label_var <- 1
+inside_cut_var    <- 10
+label_gap_var     <- 7
+raster_dpi_var    <- 600
+
+meta_umap <- combined_dna_pro@meta.data %>%
+  mutate(cell = rownames(.), Donor = as.character(Donor), Sample = as.character(Sample),
+         Celltype_r = factor(as.character(Celltype_revised_refined), levels = names(ct_cols))) %>%
+  bind_cols(umap_bg[rownames(combined_dna_pro@meta.data), , drop = FALSE]) %>%
+  filter(!cell %in% hto_negative_cells)
+
+comp_of_cells <- function(cells) {
+  cells %>%
+    dplyr::count(Celltype_r, name = "n") %>%
+    mutate(pct = 100 * n / sum(n)) %>%
+    arrange(Celltype_r)
+}
+
+# ---- Shared UMAP + bar panel builder (reused in Step 6) --------------------------
+umap_w_panel <- 3.6
+umap_h_panel <- 3.6 * 5 / 5.5
+bar_h_panel  <- 0.75
+ax_len_umap  <- 0.2 * diff(xl_umap)
+ax_x0_umap   <- xl_umap[1] + 0.02 * diff(xl_umap)
+ax_y0_umap   <- yl_umap[1] + 0.02 * diff(yl_umap)
+
+panel_parts_umap <- function(cells, title, subtitle, title_size = 12) {
+  stopifnot(nrow(cells) > 0, all(c("UMAP_1", "UMAP_2", "Celltype_r") %in% colnames(cells)))
+  ct_here <- names(ct_cols)[names(ct_cols) %in% unique(as.character(cells$Celltype_r))]
+  set.seed(123)
+  fg <- cells[sample(nrow(cells)), , drop = FALSE]
+  fg$Celltype_r <- factor(as.character(fg$Celltype_r), levels = ct_here)
+
+  p_umap <- ggplot() +
+    rast_layer(geom_point(data = umap_bg, aes(UMAP_1, UMAP_2), colour = "grey90", size = 0.6, stroke = 0),
+               dpi = raster_dpi_var) +
+    geom_point(data = fg, aes(UMAP_1, UMAP_2, fill = Celltype_r, colour = Celltype_r),
+               shape = 21, size = pt_size_var, stroke = 0.5) +
+    annotate("segment", x = ax_x0_umap, xend = ax_x0_umap + ax_len_umap, y = ax_y0_umap, yend = ax_y0_umap,
+             linewidth = 0.7, arrow = arrow(length = unit(0.16, "cm"), type = "closed")) +
+    annotate("segment", x = ax_x0_umap, xend = ax_x0_umap, y = ax_y0_umap,
+             yend = ax_y0_umap + ax_len_umap * diff(yl_umap) / diff(xl_umap) * (umap_w_panel / umap_h_panel),
+             linewidth = 0.7, arrow = arrow(length = unit(0.16, "cm"), type = "closed")) +
+    annotate("text", x = ax_x0_umap, y = ax_y0_umap, label = "UMAP-1", hjust = 0, vjust = 1.7,
+             size = 3, fontface = "bold") +
+    annotate("text", x = ax_x0_umap, y = ax_y0_umap, label = "UMAP-2", hjust = 0, vjust = -0.7,
+             angle = 90, size = 3, fontface = "bold") +
+    scale_fill_manual(values = ct_cols[ct_here], limits = ct_here, guide = "none") +
+    scale_colour_manual(values = ct_cols_dark[ct_here], limits = ct_here, guide = "none") +
+    coord_cartesian(xlim = xl_umap, ylim = yl_umap, clip = "off") +
+    theme_void(base_size = 12) +
+    theme(aspect.ratio  = 5 / 5.5,
+          plot.title    = element_text(hjust = 0.5, size = title_size, face = "bold", lineheight = 1.05),
+          plot.subtitle = element_text(hjust = 0.5, size = 9.5, colour = "grey35"),
+          plot.margin   = margin(4, 6, 10, 6)) +
+    labs(title = title, subtitle = subtitle)
+
+  cc <- comp_of_cells(cells) %>%
+    mutate(Celltype_bar = factor(as.character(Celltype_r), levels = ct_here))
+  p_bar <- horiz_comp_bar(cc, ct_here, ct_cols, ct_cols_dark,
+                          inside_cut = inside_cut_var, min_pct_label = min_pct_label_var,
+                          label_gap = label_gap_var, legend_ncol = legend_ncol_var)
+
+  list(umap = p_umap, bar = p_bar,
+       legend_rows = ceiling(length(ct_here) / legend_ncol_var),
+       title_lines = length(strsplit(title, "\n", fixed = TRUE)[[1]]))
+}
+
+compose_umap_panels <- function(parts, max_cols = max_cols_var, caption = NULL) {
+  parts <- unname(parts)
+  n <- length(parts); nc <- min(max_cols, n)
+  chunks <- split(seq_len(n), ceiling(seq_len(n) / nc))
+  pad <- function(l) c(l, rep(list(plot_spacer()), nc - length(l)))
+  grid <- unlist(lapply(chunks, function(idx)
+    c(pad(lapply(parts[idx], `[[`, "umap")), pad(lapply(parts[idx], `[[`, "bar")))), recursive = FALSE)
+  p <- wrap_plots(grid, ncol = nc, byrow = TRUE) +
+    plot_layout(widths  = unit(rep(umap_w_panel, nc), "in"),
+                heights = unit(rep(c(umap_h_panel, bar_h_panel), length(chunks)), "in"))
+  if (!is.null(caption)) {
+    p <- p + plot_annotation(caption = caption,
+                             theme = theme(plot.caption = element_text(size = 8, hjust = 0, colour = "grey25")))
+  }
+  row_h <- vapply(chunks, function(idx) {
+    leg_rows  <- max(vapply(parts[idx], function(z) z$legend_rows, numeric(1)))
+    ttl_lines <- max(vapply(parts[idx], function(z) z$title_lines, numeric(1)))
+    umap_h_panel + bar_h_panel + 0.42 + 0.17 * ttl_lines + 0.2 * leg_rows + 0.3
+  }, numeric(1))
+  list(plot = p, w = umap_w_panel * nc + 0.8, h = sum(row_h) + 0.3 + if (!is.null(caption)) 0.3 else 0)
+}
+
+# ---- Mutant cells per patient (all variants of target gene in that patient pooled) ----
+gene_cols_var <- grep(paste0("^", gene_var, "_c\\."), colnames(meta_umap), value = TRUE)
+if (length(gene_cols_var) == 0) stop("No variant column found for gene ", gene_var)
+message(gene_var, " variant columns: ", paste(gene_cols_var, collapse = ", "))
+
+pts_var <- sort(unique(meta_umap$Donor))
+if (!is.null(patients_var)) {
+  stopifnot(all(patients_var %in% pts_var))
+  pts_var <- patients_var
+}
+
+sets_var <- list()
+for (pt in pts_var) {
+  m  <- meta_umap[meta_umap$Donor == pt, , drop = FALSE]
+  vc <- gene_cols_var[vapply(gene_cols_var, function(v) any(geno_num(m[[v]]) %in% c(1, 2)), logical(1))]
+  if (length(vc) == 0) next
+  is_mut <- Reduce(`|`, lapply(vc, function(v) geno_num(m[[v]]) %in% c(1, 2)))
+  is_gt  <- Reduce(`|`, lapply(vc, function(v) geno_num(m[[v]]) %in% c(0, 1, 2)))
+  sets_var[[pt]] <- list(pt = pt, variants = vc,
+                         label = paste(vapply(vc, short_mut, character(1)), collapse = " / "),
+                         n_genotyped = sum(is_gt),
+                         cells = m[is_mut & !is.na(m$Celltype_r), , drop = FALSE])
+}
+stopifnot(length(sets_var) > 0)
+
+summary_var <- bind_rows(lapply(sets_var, function(z)
+  data.frame(Patient = z$pt, Mutation = z$label, n_genotyped = z$n_genotyped,
+             n_mutant = nrow(z$cells),
+             pct_mutant = round(100 * nrow(z$cells) / max(z$n_genotyped, 1), 2),
+             plotted = nrow(z$cells) >= min_cells_var)))
+print(summary_var, row.names = FALSE)
+save_csv(summary_var, file.path(out_dir_var, paste0(gene_var, "_mutant_cells_per_patient.csv")), row.names = FALSE)
+
+comp_var <- bind_rows(lapply(sets_var, function(z)
+  comp_of_cells(z$cells) %>% mutate(Patient = z$pt, Mutation = z$label, n_mutant = nrow(z$cells))))
+save_csv(comp_var, file.path(out_dir_var, paste0(gene_var, "_mutant_cells_lineage_composition.csv")), row.names = FALSE)
+
+plot_sets_var <- sets_var[vapply(sets_var, function(z) nrow(z$cells) >= min_cells_var, logical(1))]
+stopifnot(length(plot_sets_var) > 0)
+parts_var <- lapply(plot_sets_var, function(z)
+  panel_parts_umap(z$cells,
+                   title    = sprintf("%s%s  |  %s", z$pt, star_donor(z$pt), z$label),
+                   subtitle = sprintf("n = %d mutant cells (of %d genotyped)", nrow(z$cells), z$n_genotyped)))
+
+for (pt in names(parts_var)) {
+  fig_pt <- compose_umap_panels(parts_var[pt], caption = cd3_caption(pt))
+  save_plot_pair(fig_pt$plot, out_dir_var, paste0(pt, "_", gene_var, "_mutant_cells_UMAP_lineage"),
+                 fig_pt$w, fig_pt$h)
+}
+fig_var <- compose_umap_panels(parts_var, caption = cd3_caption(names(parts_var)))
+if (length(parts_var) > 1) {
+  save_plot_pair(fig_var$plot, out_dir_var, paste0(gene_var, "_mutant_cells_UMAP_lineage_all_patients"),
+                 fig_var$w, fig_var$h)
+}
+fig_var$plot
+```
+
+```{r}
+knitr::kable(summary_var, caption = paste(gene_var, "mutant cells per patient"))
+knitr::kable(comp_var %>% transmute(Patient, Mutation, `Cell type` = Celltype_r, n, pct = round(pct, 1)),
+             caption = paste("Lineage composition of", gene_var, "mutant cells (% of mutant cells)"))
+```
+
+# 6. Mutant DNA clones enriched in non-myeloid lineages
+
+Quantify how every mutant DNA clone (`Clone != "WT"`) distributes across **HSPC / erythroid /
+myeloid** populations versus **Non-myeloid** populations (B, T, NK, and plasma cells). Clones with
+at least `min_clone_cells_nm` cells and at least `rest_cut_nm`% of their cells in non-myeloid
+lineages are tabulated and plotted on the integrated UMAP alongside their cell-type breakdown.
+
+```{r}
+out_dir_nm <- init_out_dir("06_Non_myeloid_mutant_clones")
+```
+
+### - Clone lineage split: HSPC / erythroid / myeloid vs Non-myeloid
+
+```{r}
+# ---- Parameters -------------------------------------------------------------------
+rest_cut_nm        <- 50      # % Non-myeloid threshold to flag a clone as abundant in Non-myeloid
+min_clone_cells_nm <- 5       # smaller clones remain in the full table but are not flagged or plotted
+include_fu_nm      <- FALSE   # TRUE includes follow-up samples separately
+
+stopifnot("Clone" %in% colnames(meta_umap), exists("clone_call"))
+
+cl_md_nm <- meta_umap %>%
+  filter(!is.na(Clone), Clone != "", !is.na(Celltype_r)) %>%
+  mutate(Class = Blast_based_stratification,
+         Hem   = as.character(Celltype_r) %in% hem_types)
+if (!include_fu_nm) cl_md_nm <- cl_md_nm %>% filter(!grepl("FU", Sample))
+message("Cells with a clone assignment: ", nrow(cl_md_nm),
+        " | of which in a mutant (non-WT) clone: ", sum(cl_md_nm$Clone != "WT"))
+
+clone_tab_nm <- cl_md_nm %>%
+  group_by(Class, Donor, Sample) %>%
+  mutate(n_sample_clone_cells = n()) %>%
+  filter(Clone != "WT") %>%
+  group_by(Class, Donor, Sample, Clone, n_sample_clone_cells) %>%
+  summarise(n_cells = n(), n_hem = sum(Hem), n_rest = sum(!Hem), .groups = "drop") %>%
+  left_join(clone_call %>% dplyr::select(Donor, Clone, Clone_TP53) %>%
+              mutate(Clone_TP53 = gsub("\n", " ", as.character(Clone_TP53))), by = c("Donor", "Clone")) %>%
+  mutate(pct_of_sample    = round(100 * n_cells / n_sample_clone_cells, 1),
+         pct_hem          = round(100 * n_hem / n_cells, 1),
+         pct_rest         = round(100 * n_rest / n_cells, 1),
+         CD3_depleted     = Donor %in% cd3_depleted_donors,
+         abundant_in_rest = n_cells >= min_clone_cells_nm & pct_rest >= rest_cut_nm,
+         Clone_label      = vapply(Clone, pretty_clone, character(1), sep = " | ")) %>%
+  arrange(desc(abundant_in_rest), desc(pct_rest), desc(n_cells))
+save_csv(clone_tab_nm, file.path(out_dir_nm, "mutant_clones_hem_vs_non_myeloid.csv"), row.names = FALSE)
+
+rest_clones_nm <- clone_tab_nm %>% filter(abundant_in_rest)
+message("Mutant clones: ", nrow(clone_tab_nm), " | with >= ", min_clone_cells_nm, " cells: ",
+        sum(clone_tab_nm$n_cells >= min_clone_cells_nm), " | abundant in Non-myeloid (>= ", rest_cut_nm,
+        "% of cells): ", nrow(rest_clones_nm), " in ", n_distinct(rest_clones_nm$Donor), " patient(s)")
+save_csv(rest_clones_nm, file.path(out_dir_nm, "mutant_clones_abundant_in_non_myeloid.csv"), row.names = FALSE)
+
+knitr::kable(rest_clones_nm %>%
+               transmute(Patient = Donor, Sample, Diagnosis = Class, Clone = Clone_label,
+                         `Clone TP53 call` = Clone_TP53, Cells = n_cells,
+                         `% of sample` = pct_of_sample, `% HSPC/Ery/Myeloid` = pct_hem,
+                         `% Non-myeloid` = pct_rest, `CD3-depleted` = CD3_depleted),
+             caption = sprintf("Mutant clones abundant in Non-myeloid lineages (>= %g%% of clone cells, >= %d cells)",
+                               rest_cut_nm, min_clone_cells_nm))
+```
+
+```{r}
+knitr::kable(clone_tab_nm %>%
+               transmute(Patient = Donor, Sample, Diagnosis = Class, Clone = Clone_label,
+                         `Clone TP53 call` = Clone_TP53, Cells = n_cells,
+                         `% of sample` = pct_of_sample, `% HSPC/Ery/Myeloid` = pct_hem,
+                         `% Non-myeloid` = pct_rest, `Abundant in Non-myeloid` = abundant_in_rest),
+             caption = "All mutant clones: size and lineage split")
+```
+
+### - Composite figure: clones abundant in Non-myeloid lineages
+
+```{r}
+if (nrow(rest_clones_nm) > 0) {
+  parts_nm <- lapply(seq_len(nrow(rest_clones_nm)), function(i) {
+    r  <- rest_clones_nm[i, ]
+    cl <- cl_md_nm %>% filter(Sample == r$Sample, Clone == r$Clone)
+    stopifnot(nrow(cl) == r$n_cells)
+    panel_parts_umap(cl,
+                     title      = paste0(r$Sample, star_donor(r$Donor), "\n", pretty_clone(r$Clone)),
+                     subtitle   = sprintf("n = %d cells (%.1f%% of sample)  |  %.0f%% Non-myeloid",
+                                          r$n_cells, r$pct_of_sample, r$pct_rest),
+                     title_size = 9.5)
+  })
+  fig_nm <- compose_umap_panels(parts_nm, caption = cd3_caption(rest_clones_nm$Donor))
+  png_nm <- save_plot_pair(fig_nm$plot, out_dir_nm,
+                           "mutant_clones_abundant_in_non_myeloid_UMAP_lineage", fig_nm$w, fig_nm$h)
+} else {
+  png_nm <- NULL
+  message("No mutant clone reaches ", rest_cut_nm, "% of its cells in Non-myeloid lineages.")
+}
+```
+
+```{r, out.width="100%", fig.align="center"}
+if (!is.null(png_nm)) knitr::include_graphics(png_nm, error = FALSE)
+```
+
+# 7. TP53-mutant lineage distribution by diagnosis and allelic state
+
+Compare the lineage localization of *TP53*-mutant cells on the integrated UMAP and in stacked
+composition bars across:
+
+1. **Diagnostic groups**: MDS (`MDS-LB` + `MDS-IB` pooled) vs `AML`, and `MDS-LB`, `MDS-IB`, and
+   `AML` separately.
+2. ***TP53* allelic state**: single-hit (mono-allelic) vs biallelic/multi-hit clones across the
+   same diagnostic groups.
+
+CD3-depleted samples (`PT17`, `PT18`) are excluded here (`exclude_donors_dx`) so pooled lineage
+proportions reflect unaltered T-cell representation.
+
+```{r}
+out_dir_dx <- init_out_dir("07_TP53_lineage_by_diagnosis_and_allelic_state")
+```
+
+### - By diagnosis: MDS (LB + IB) vs AML
+
+```{r, fig.width=8, fig.height=5.95, out.width="69%", fig.align="center"}
+# ---- Parameters -------------------------------------------------------------------
+class_groups_dx       <- list("MDS" = c("MDS-LB", "MDS-IB"), "AML" = "AML")
+class_groups_split_dx <- list("MDS-LB" = "MDS-LB", "MDS-IB" = "MDS-IB", "AML" = "AML")
+status_dx             <- c("TP53-MUT")            # add "TP53-WT" for a second comparison row
+wt_def_dx             <- "cell"                   # "cell" or "clone" (used only when "TP53-WT" is included)
+exclude_donors_dx     <- cd3_depleted_donors
+
+hit_groups_dx         <- list("Single hit"          = "Mono-allelic",
+                              "Biallelic/Multi-hit" = c("Double hit", "Bi-Allelic\nMulti-Hit"))
+hit_def_dx            <- "clone"                  # "clone" or "cell"
+classes_hit_dx        <- unlist(class_groups_dx, use.names = FALSE)
+
+pt_size_dx            <- 1.2
+min_pct_label_dx      <- 1
+inside_cut_dx         <- 10
+label_gap_dx          <- 7
+raster_dpi_dx         <- 600
+legend_col_in_dx      <- 1.4
+
+hit_lu_dx <- setNames(rep(names(hit_groups_dx), lengths(hit_groups_dx)), unlist(hit_groups_dx))
+stopifnot(all(classes_hit_dx %in% class_levels),
+          !anyDuplicated(names(hit_lu_dx)),
+          all(names(hit_lu_dx) %in% clone_levels),
+          all(status_dx %in% c("TP53-MUT", "TP53-WT")),
+          wt_def_dx %in% c("cell", "clone"),
+          hit_def_dx %in% c("cell", "clone"))
+
+lineage_fig_dx <- function(d, tag) {
+  groups   <- levels(d$Group)
+  statuses <- levels(d$Status)
+  d <- d %>%
+    mutate(Celltype_dx = factor(as.character(Celltype), levels = names(ct_cols))) %>%
+    filter(!is.na(Group), !is.na(Status), !is.na(Celltype_dx)) %>%
+    dplyr::select(cell, Donor, Group, Status, Celltype_dx)
+  stopifnot(nrow(d) > 0, !anyDuplicated(d$cell))
+  d <- bind_cols(d, umap_bg[d$cell, , drop = FALSE])
+
+  ct_present <- names(ct_cols)[names(ct_cols) %in% unique(as.character(d$Celltype_dx))]
+  ct_dummy <- data.frame(UMAP_1 = xl_umap[1] - 1e6, UMAP_2 = yl_umap[1] - 1e6,
+                         Celltype_dx = factor(ct_present, levels = ct_present))
+
+  n_pts <- d %>% group_by(Group, Status) %>%
+    summarise(n_patients = n_distinct(Donor), .groups = "drop")
+  comp <- d %>%
+    dplyr::count(Group, Status, Celltype_dx) %>%
+    group_by(Group, Status) %>%
+    mutate(n_group = sum(n), pct = 100 * n / n_group) %>%
+    ungroup() %>%
+    left_join(n_pts, by = c("Group", "Status")) %>%
+    mutate(Celltype_dx = factor(as.character(Celltype_dx), levels = ct_present)) %>%
+    arrange(Group, Status, Celltype_dx)
+  print(as.data.frame(comp %>% mutate(pct = round(pct, 1))), row.names = FALSE)
+  save_csv(comp, file.path(out_dir_dx, paste0(tag, ".csv")), row.names = FALSE)
+
+  pts <- d %>%
+    group_by(Group, Status) %>%
+    summarise(n_patients = n_distinct(Donor),
+              Patients   = paste(sort(unique(as.character(Donor))), collapse = ", "),
+              .groups = "drop")
+  print(as.data.frame(pts), row.names = FALSE)
+  save_csv(pts, file.path(out_dir_dx, paste0(tag, "_patients.csv")), row.names = FALSE)
+
+  legend_max_cols <- max(1, floor(3.6 * length(groups) / legend_col_in_dx))
+  legend_rows     <- ceiling(length(ct_present) / legend_max_cols)
+  legend_ncol     <- ceiling(length(ct_present) / legend_rows)
+
+  make_umap <- function(grp, st, show_legend) {
+    fg <- d %>% filter(Group == grp, Status == st)
+    set.seed(123)
+    fg <- fg[sample(nrow(fg)), , drop = FALSE]
+    ggplot() +
+      rast_layer(geom_point(data = umap_bg, aes(UMAP_1, UMAP_2), colour = "grey90", size = 0.6, stroke = 0),
+                 dpi = raster_dpi_dx) +
+      geom_point(data = ct_dummy, aes(UMAP_1, UMAP_2, fill = Celltype_dx, colour = Celltype_dx),
+                 shape = 21, size = 2, stroke = 0.4) +
+      rast_layer(geom_point(data = fg, aes(UMAP_1, UMAP_2, fill = Celltype_dx, colour = Celltype_dx),
+                            shape = 21, size = pt_size_dx, stroke = 0.3),
+                 dpi = raster_dpi_dx) +
+      scale_fill_manual(values = ct_cols[ct_present], limits = ct_present, name = NULL,
+                        guide = if (show_legend) guide_legend(ncol = legend_ncol, byrow = TRUE,
+                                                              override.aes = list(size = 4, stroke = 0.3))
+                                else "none") +
+      scale_colour_manual(values = ct_cols_dark[ct_present], limits = ct_present, guide = "none") +
+      coord_cartesian(xlim = xl_umap, ylim = yl_umap) +
+      theme_void(base_size = 12) +
+      theme(aspect.ratio  = 5 / 5.5,
+            plot.title    = element_text(hjust = 0.5, size = 12, face = "bold"),
+            plot.subtitle = element_text(hjust = 0.5, size = 9.5, colour = "grey35"),
+            plot.margin   = margin(4, 6, 0, 6)) +
+      labs(title = sprintf("%s  |  %s", grp, st),
+           subtitle = sprintf("n = %d cells, %d patients", nrow(fg), n_distinct(fg$Donor)))
+  }
+
+  make_bar <- function(grp, st) {
+    cc <- comp %>%
+      filter(Group == grp, Status == st) %>%
+      arrange(Celltype_dx) %>%
+      mutate(Celltype_bar = Celltype_dx)
+    horiz_comp_bar(cc, ct_present, ct_cols, ct_cols_dark,
+                   inside_cut = inside_cut_dx, min_pct_label = min_pct_label_dx,
+                   label_gap = label_gap_dx, legend_ncol = NULL)
+  }
+
+  grid <- unlist(lapply(statuses, function(st) c(
+    lapply(groups, function(grp) make_umap(grp, st, show_legend = st == statuses[1] && grp == groups[1])),
+    lapply(groups, function(grp) make_bar(grp, st)))), recursive = FALSE)
+
+  umap_h <- 3.6 * 5 / 5.5
+  bar_h  <- 0.75
+  p <- wrap_plots(grid, ncol = length(groups), byrow = TRUE) +
+    plot_layout(widths  = unit(rep(3.6, length(groups)), "in"),
+                heights = unit(rep(c(umap_h, bar_h), length(statuses)), "in"),
+                guides  = "collect") &
+    theme(legend.position      = "bottom",
+          legend.justification = "center",
+          legend.text          = element_text(size = 8.5),
+          legend.key.size      = unit(4, "mm"),
+          legend.margin        = margin(t = 2))
+  print(p)
+
+  w <- 3.6 * length(groups) + 0.8
+  h <- length(statuses) * (umap_h + bar_h + 0.7) + 0.5 + 0.24 * legend_rows
+  save_plot_pair(p, out_dir_dx, tag, w, h, limitsize = TRUE)
+  invisible(list(plot = p, comp = comp, patients = pts))
+}
+
+class_fig_dx <- function(class_groups) {
+  grps <- names(class_groups)
+  lu   <- setNames(rep(grps, lengths(class_groups)), unlist(class_groups))
+  stopifnot(!anyDuplicated(names(lu)), all(names(lu) %in% class_levels))
+
+  d <- md_stats %>%
+    filter(as.character(Class) %in% names(lu), !as.character(Donor) %in% exclude_donors_dx) %>%
+    left_join(clone_call %>% dplyr::select(Donor, Clone, Clone_TP53), by = c("Donor", "Clone")) %>%
+    mutate(Status = case_when(
+             TP53 == "MUT" ~ "TP53-MUT",
+             TP53 == "WT" & (wt_def_dx == "cell" | (!is.na(Clone_TP53) & Clone_TP53 == "WT")) ~ "TP53-WT",
+             TRUE ~ NA_character_),
+           Status = factor(Status, levels = status_dx),
+           Group  = factor(unname(lu[as.character(Class)]), levels = grps))
+
+  if ("TP53-WT" %in% status_dx) message("WT definition: ", wt_def_dx)
+  print(table(d$Group, d$Status))
+  print(d %>% filter(!is.na(Status)) %>% distinct(Group, Class, Donor) %>%
+          dplyr::count(Group, Class, name = "n_patients"))
+
+  tag <- paste0(paste(gsub("-", "_", status_dx), collapse = "_vs_"), "_lineage_",
+                paste(gsub("[^A-Za-z0-9]", "", grps), collapse = "_"))
+  lineage_fig_dx(d, tag)
+}
+
+res_dx <- class_fig_dx(class_groups_dx)
+```
+
+```{r}
+comp_wide_dx <- function(comp) {
+  comp %>%
+    mutate(col = sprintf("%s (n = %d cells, %d pts)", Group, n_group, n_patients),
+           pct = round(pct, 1)) %>%
+    dplyr::select(`Cell type` = Celltype_dx, col, pct) %>%
+    tidyr::pivot_wider(names_from = col, values_from = pct, values_fill = 0)
+}
+knitr::kable(comp_wide_dx(res_dx$comp), caption = "Lineage composition of TP53-mutant cells by diagnosis (% of cells)")
+knitr::kable(res_dx$patients %>% dplyr::select(-Status), caption = "Patients in each column (MDS vs AML)")
+```
+
+### - By diagnosis: MDS-LB, MDS-IB, and AML separately
+
+```{r, fig.width=11.6, fig.height=5.7, out.width="100%", fig.align="center"}
+res_dx_split <- class_fig_dx(class_groups_split_dx)
+```
+
+```{r}
+knitr::kable(comp_wide_dx(res_dx_split$comp),
+             caption = "Lineage composition of TP53-mutant cells by diagnosis, MDS-LB and MDS-IB separate (% of cells)")
+knitr::kable(res_dx_split$patients %>% dplyr::select(-Status), caption = "Patients in each column (MDS-LB, MDS-IB, AML)")
+```
+
+### - By TP53 allelic state: single hit vs Biallelic/Multi-hit
+
+*TP53*-mutant cells across `classes_hit_dx`, stratified into single-hit (`Mono-allelic`) versus
+`Biallelic/Multi-hit` (`Double hit` and `Bi-Allelic / Multi-Hit` pooled) using the clone-level
+*TP53* classification (`hit_def_dx = "clone"`). Patients carrying both a single-hit and a multi-hit
+clone contribute cells to their respective columns.
+
+```{r, fig.width=8, fig.height=5.95, out.width="69%", fig.align="center"}
+d_hit_dx <- md_stats %>%
+  filter(as.character(Class) %in% classes_hit_dx, TP53 == "MUT",
+         !as.character(Donor) %in% exclude_donors_dx) %>%
+  left_join(clone_call %>% dplyr::select(Donor, Clone, Clone_TP53), by = c("Donor", "Clone")) %>%
+  mutate(hit_cat = if (hit_def_dx == "clone") as.character(Clone_TP53) else as.character(TP53_clone),
+         Group   = factor(unname(hit_lu_dx[hit_cat]), levels = names(hit_groups_dx)),
+         Status  = factor("TP53-MUT", levels = "TP53-MUT"))
+
+message("Hit definition: ", hit_def_dx, " | diagnoses: ", paste(classes_hit_dx, collapse = ", "))
+message("TP53-MUT cells without a single / multi-hit category (left out): ",
+        sum(is.na(d_hit_dx$Group)), " / ", nrow(d_hit_dx))
+print(table(gsub("\n", " ", d_hit_dx$hit_cat), d_hit_dx$Group, useNA = "ifany"))
+print(table(d_hit_dx$Class[!is.na(d_hit_dx$Group)], d_hit_dx$Group[!is.na(d_hit_dx$Group)]))
+
+hit_pt_dx <- d_hit_dx %>% filter(!is.na(Group)) %>% dplyr::count(Class, Donor, Group) %>%
+  tidyr::pivot_wider(names_from = Group, values_from = n, values_fill = 0)
+print(as.data.frame(hit_pt_dx), row.names = FALSE)
+save_csv(hit_pt_dx, file.path(out_dir_dx, paste0("TP53_MUT_single_vs_multi_hit_", hit_def_dx,
+                                                 "_call_cells_per_patient.csv")), row.names = FALSE)
+
+res_hit_dx <- lineage_fig_dx(d_hit_dx, paste0("TP53_MUT_lineage_single_vs_multi_hit_", hit_def_dx, "_call"))
+```
+
+```{r}
+knitr::kable(comp_wide_dx(res_hit_dx$comp),
+             caption = "Lineage composition of TP53-mutant cells by TP53 allelic state (% of cells)")
+knitr::kable(res_hit_dx$patients %>% dplyr::select(-Status),
+             caption = "Patients in each column; patients with both single-hit and biallelic clones appear in both")
+knitr::kable(hit_pt_dx, caption = "TP53-mutant cells per patient and allelic state")
+```
+
+# 8. Lineage distribution of non-TP53 clones relative to TP53-mutant cells
+
+Evaluate whether non-*TP53* mutations residing outside *TP53*-mutant clones exhibit similar or
+distinct lineage distributions compared with *TP53*-mutant cells in the same patient:
+
+- **Independent** of *TP53* (at most `max_pct_tp53_indep_ntp`% of cells carrying the variant are
+  *TP53*-mutant): all cells mutant for that variant are shown.
+- **Ancestral** (predominantly co-mutated with *TP53*, but with at least `min_free_cells_ntp`
+  mutant cells belonging to a *TP53*-WT clone): only the *TP53*-free subclone is shown.
+- **Co-occurring** exclusively with *TP53*: tabulated, not plotted separately.
+
+A cell is defined as *TP53*-free only if both its single-cell *TP53* call and its DNA clone call
+are `WT`, preventing single-cell allele dropout from creating spurious *TP53*-free subclones.
+
+```{r}
+out_dir_ntp <- init_out_dir("08_Non_TP53_vs_TP53_clonal_lineage")
+```
+
+### - Lineage composition of separate non-TP53 mutations vs TP53-mutant cells
+
+```{r}
+# ---- Parameters -------------------------------------------------------------------
+max_pct_tp53_indep_ntp <- 10
+min_free_cells_ntp     <- 10
+min_cells_ntp          <- 10
+exclude_variants_ntp   <- list(PT18 = c("PHF6"))   # unconfirmed noise variant
+label_cut_ntp          <- 12
+bar_in_ntp             <- 0.42
+stack_from_ntp         <- "top"
+group_cols_ntp         <- c("HSPC / myeloid / erythroid" = "#C8553D", "Non-myeloid" = "#3D5A80")
+stopifnot(stack_from_ntp %in% c("top", "bottom"), exists("clone_call"))
+rev_ntp <- stack_from_ntp == "bottom"
+
+md_ntp <- md_stats %>%
+  mutate(Donor = as.character(Donor),
+         Celltype_r = factor(as.character(Celltype), levels = names(ct_cols))) %>%
+  filter(!is.na(Celltype_r)) %>%
+  left_join(clone_call %>% mutate(Donor = as.character(Donor)) %>% dplyr::select(Donor, Clone, Clone_TP53),
+            by = c("Donor", "Clone")) %>%
+  mutate(TP53_free = TP53 == "WT" & !is.na(Clone_TP53) & Clone_TP53 == "WT")
+
+non_tp53_cols <- grep("_c\\.", colnames(md_ntp), value = TRUE)
+non_tp53_cols <- non_tp53_cols[!grepl("^TP53_", non_tp53_cols)]
+stopifnot(length(non_tp53_cols) > 0)
+
+# ---- 1. Classify every non-TP53 mutation per patient relative to TP53 ---------------
+cooc_ntp <- bind_rows(lapply(sort(unique(md_ntp$Donor)), function(pt) {
+  d_pt <- md_ntp[md_ntp$Donor == pt, , drop = FALSE]
+  vc <- non_tp53_cols[vapply(non_tp53_cols, function(v) any(geno_num(d_pt[[v]]) %in% c(1, 2, 3)), logical(1))]
+  ex <- exclude_variants_ntp[[pt]]
+  if (!is.null(ex)) vc <- vc[!sub("_.*", "", vc) %in% ex]
+  bind_rows(lapply(vc, function(v) {
+    mut <- d_pt[geno_num(d_pt[[v]]) %in% c(1, 2), , drop = FALSE]
+    data.frame(Patient = pt, Class = as.character(d_pt$Class[1]), Mutation = short_mut(v),
+               variant_column = v, n_mut_cells = nrow(mut),
+               pct_with_TP53 = round(100 * sum(mut$TP53 == "MUT") / max(nrow(mut), 1), 1),
+               n_TP53_free = sum(mut$TP53_free))
+  }))
+})) %>%
+  mutate(pattern = case_when(n_mut_cells == 0                          ~ "no mutant cells",
+                             pct_with_TP53 <= max_pct_tp53_indep_ntp   ~ "independent",
+                             n_TP53_free >= min_free_cells_ntp         ~ "ancestral",
+                             TRUE                                      ~ "co-occurring"),
+         plotted = pattern %in% c("independent", "ancestral"))
+stopifnot(nrow(cooc_ntp) > 0)
+print(cooc_ntp %>% dplyr::select(-variant_column) %>% arrange(Patient, pattern), row.names = FALSE)
+save_csv(cooc_ntp, file.path(out_dir_ntp, "nonTP53_mutations_relation_to_TP53.csv"), row.names = FALSE)
+
+# ---- 2. Assemble cells for each patient's TP53-MUT reference + separate non-TP53 sets
+sep_ntp <- cooc_ntp %>% filter(plotted)
+if (nrow(sep_ntp) == 0) stop("No non-TP53 mutation in a separate clone with the current thresholds.")
+
+cells_ntp <- bind_rows(lapply(unique(sep_ntp$Patient), function(pt) {
+  d_pt <- md_ntp[md_ntp$Donor == pt, , drop = FALSE]
+  ref  <- d_pt %>% filter(TP53 == "MUT") %>%
+    transmute(Patient = pt, Entity = "TP53-MUT", EntityType = "TP53", cell, Celltype_r)
+  sp <- sep_ntp[sep_ntp$Patient == pt, , drop = FALSE]
+  oth <- bind_rows(lapply(seq_len(nrow(sp)), function(i) {
+    v   <- sp$variant_column[i]
+    mut <- geno_num(d_pt[[v]]) %in% c(1, 2)
+    if (sp$pattern[i] == "independent") {
+      d_pt[mut, , drop = FALSE] %>%
+        transmute(Patient = pt, Entity = sp$Mutation[i], EntityType = "Independent", cell, Celltype_r)
+    } else {
+      d_pt[mut & d_pt$TP53_free, , drop = FALSE] %>%
+        transmute(Patient = pt, Entity = paste0(sp$Mutation[i], " (TP53-free)"),
+                  EntityType = "Ancestral (TP53-free)", cell, Celltype_r)
+    }
+  }))
+  bind_rows(ref, oth)
+})) %>%
+  mutate(EntityType = factor(EntityType, levels = c("TP53", "Independent", "Ancestral (TP53-free)")),
+         Class      = factor(unname(blast_strat[Patient]), levels = class_levels),
+         Panel      = paste0(Patient, star_donor(Patient), "\n", Class)) %>%
+  arrange(Class, Patient, EntityType, Entity)
+cells_ntp$xkey  <- factor(paste(cells_ntp$Patient, cells_ntp$Entity, sep = "|"),
+                          levels = unique(paste(cells_ntp$Patient, cells_ntp$Entity, sep = "|")))
+cells_ntp$Panel <- factor(cells_ntp$Panel, levels = unique(cells_ntp$Panel))
+
+ct_present_ntp <- names(ct_cols)[names(ct_cols) %in% unique(as.character(cells_ntp$Celltype_r))]
+
+# ---- 3. Composition per bar (13 cell types and 2 lineage groups) --------------------
+comp_ntp <- cells_ntp %>%
+  dplyr::count(Class, Patient, Panel, xkey, Entity, EntityType, Celltype_r, name = "n") %>%
+  group_by(xkey) %>%
+  mutate(n_ent = sum(n), pct = 100 * n / n_ent) %>%
+  ungroup() %>%
+  mutate(low_n      = n_ent < min_cells_ntp,
+         Celltype_r = factor(as.character(Celltype_r), levels = ct_present_ntp),
+         fill_hex   = unname(ct_cols[as.character(Celltype_r)]),
+         txt_col    = label_text_col(fill_hex),
+         label      = ifelse(pct >= label_cut_ntp & !low_n, sprintf("%.0f", pct), ""))
+tot_ntp <- comp_ntp %>% distinct(Class, Patient, Panel, xkey, Entity, EntityType, n_ent, low_n)
+
+comp2_ntp <- cells_ntp %>%
+  mutate(Lineage = factor(ifelse(as.character(Celltype_r) %in% hem_types,
+                                 names(group_cols_ntp)[1], names(group_cols_ntp)[2]),
+                          levels = names(group_cols_ntp))) %>%
+  dplyr::count(Class, Patient, Panel, xkey, Entity, EntityType, Lineage, name = "n") %>%
+  tidyr::complete(tidyr::nesting(Class, Patient, Panel, xkey, Entity, EntityType), Lineage, fill = list(n = 0L)) %>%
+  group_by(xkey) %>%
+  mutate(n_ent = sum(n), pct = 100 * n / n_ent) %>%
+  ungroup() %>%
+  mutate(low_n = n_ent < min_cells_ntp,
+         label = ifelse(pct >= 8 & !low_n, sprintf("%.0f", pct), ""))
+
+# ---- 4. Stacked bar plots -----------------------------------------------------------
+xlab_ntp <- setNames(as.character(tot_ntp$Entity), as.character(tot_ntp$xkey))
+star_note_ntp <- cd3_caption(tot_ntp$Patient)
+theme_ntp <- theme_classic(base_size = 10) +
+  theme(axis.text.x      = element_text(angle = 45, hjust = 1, vjust = 1, colour = "black", size = 8),
+        axis.text.y      = element_text(colour = "black"),
+        axis.line        = element_line(linewidth = 0.3),
+        axis.ticks       = element_line(linewidth = 0.3),
+        strip.background = element_blank(),
+        strip.text.x     = element_text(face = "bold", size = 9, lineheight = 0.95),
+        panel.spacing.x  = unit(0.25, "in"),
+        legend.text      = element_text(size = 8.5),
+        legend.key.size  = unit(4, "mm"),
+        plot.caption     = element_text(size = 8, hjust = 0, colour = "grey25"),
+        plot.margin      = margin(6, 6, 6, 30))
+
+bars_ntp <- function(d, fill_var, cols, txt_colour = NULL) {
+  ggplot(d, aes(xkey, pct)) +
+    geom_col(aes(fill = .data[[fill_var]], alpha = low_n), width = 0.82, colour = "white", linewidth = 0.25,
+             position = position_stack(reverse = rev_ntp)) +
+    { if (is.null(txt_colour)) {
+        geom_text(aes(label = label, colour = txt_col, group = .data[[fill_var]]),
+                  position = position_stack(vjust = 0.5, reverse = rev_ntp), size = 2.1, fontface = "bold")
+      } else {
+        geom_text(aes(label = label, group = .data[[fill_var]]), colour = txt_colour,
+                  position = position_stack(vjust = 0.5, reverse = rev_ntp), size = 2.3, fontface = "bold")
+      } } +
+    geom_text(data = tot_ntp, aes(xkey, 102, label = n_ent), inherit.aes = FALSE,
+              angle = 90, hjust = 0, vjust = 0.5, size = 2.3, colour = "grey30") +
+    facet_grid(. ~ Panel, scales = "free_x", space = "free_x") +
+    scale_x_discrete(labels = function(k) unname(xlab_ntp[k])) +
+    scale_fill_manual(values = cols, limits = names(cols), name = NULL,
+                      guide = guide_legend(ncol = 1, reverse = rev_ntp)) +
+    scale_colour_identity() +
+    scale_alpha_manual(values = c(`FALSE` = 1, `TRUE` = 0.35), guide = "none") +
+    scale_y_continuous(limits = c(0, 120), breaks = seq(0, 100, 25), expand = c(0, 0)) +
+    labs(x = NULL, y = "% of mutant cells", caption = star_note_ntp) +
+    theme_ntp
+}
+
+p_ntp  <- bars_ntp(comp_ntp,  "Celltype_r", ct_cols[ct_present_ntp])
+p2_ntp <- bars_ntp(comp2_ntp, "Lineage",    group_cols_ntp, txt_colour = "white")
+
+w_ntp <- bar_in_ntp * nrow(tot_ntp) + 0.25 * (n_distinct(tot_ntp$Patient) - 1) + 3.2
+h_ntp <- 5.4
+png_ntp  <- save_plot_pair(p_ntp,  out_dir_ntp, "nonTP53_clones_vs_TP53_lineage_stacked", w_ntp, h_ntp)
+png2_ntp <- save_plot_pair(p2_ntp, out_dir_ntp, "nonTP53_clones_vs_TP53_two_lineage_groups_stacked", w_ntp, h_ntp)
+```
+
+```{r, out.width="100%", fig.align="center"}
+knitr::include_graphics(png_ntp, error = FALSE)
+```
+
+### - Two lineage groups: HSPC / myeloid / erythroid vs Non-myeloid
+
+```{r, out.width="100%", fig.align="center"}
+knitr::include_graphics(png2_ntp, error = FALSE)
+```
+
+### - Dissimilarity of each non-TP53 population from the patient's TP53-mutant cells
+
+Bray–Curtis dissimilarity (0 = identical composition, 1 = no shared cell types) between each
+separate non-*TP53* mutation population and the *TP53*-mutant cells of the same patient (computed
+for bars with at least `min_cells_ntp` cells).
+
+```{r}
+wide_ntp <- comp_ntp %>%
+  dplyr::select(xkey, Celltype_r, pct) %>%
+  tidyr::pivot_wider(names_from = Celltype_r, values_from = pct, values_fill = 0)
+mat_ntp <- as.matrix(wide_ntp[, -1, drop = FALSE])
+rownames(mat_ntp) <- as.character(wide_ntp$xkey)
+
+hem_ntp <- comp2_ntp %>% filter(Lineage == names(group_cols_ntp)[1]) %>%
+  dplyr::select(xkey, pct_hem = pct)
+tab_ntp <- tot_ntp %>%
+  left_join(hem_ntp, by = "xkey") %>%
+  group_by(Patient) %>%
+  mutate(pct_hem_TP53 = pct_hem[EntityType == "TP53"][1],
+         BC_vs_TP53   = vapply(as.character(xkey), function(k)
+           bray_curtis(mat_ntp[k, ], mat_ntp[paste(Patient[1], "TP53-MUT", sep = "|"), ]), numeric(1))) %>%
+  ungroup() %>%
+  filter(EntityType != "TP53") %>%
+  mutate(BC_vs_TP53 = ifelse(low_n, NA_real_, round(BC_vs_TP53, 2)))
+save_csv(tab_ntp, file.path(out_dir_ntp, "nonTP53_clones_vs_TP53_summary.csv"), row.names = FALSE)
+
+knitr::kable(tab_ntp %>%
+               transmute(Patient, Diagnosis = Class, `Non-TP53 clone` = Entity, Type = EntityType, Cells = n_ent,
+                         `% HSPC/myeloid/erythroid` = round(pct_hem, 1),
+                         `Same, TP53-mutant cells` = round(pct_hem_TP53, 1),
+                         `Bray-Curtis vs TP53-mutant cells` = BC_vs_TP53),
+             caption = "Separate non-TP53 populations compared with TP53-mutant cells of the same patient")
+knitr::kable(cooc_ntp %>% transmute(Patient, Diagnosis = Class, Mutation, `Mutant cells` = n_mut_cells,
+                                    `% of them TP53-MUT` = pct_with_TP53,
+                                    `In a TP53-WT clone` = n_TP53_free, Pattern = pattern, Shown = plotted),
+             caption = "All non-TP53 mutations and their relation to TP53")
+```
+
+### - Clone-level comparison: individual DNA clones without and with the WT clone
+
+Rather than pooling *TP53*-mutant cells per patient, each horizontal bar here represents an
+individual **DNA clone** (`Clone`): **TP53-mutant clones**, **Non-TP53 mutant clones**, and
+(optionally) the **WT clone**. Each clone is compared against its closest *TP53*-mutant clone in the
+same patient (by shared non-*TP53* mutations, or the largest *TP53*-mutant clone if none are shared)
+via Bray–Curtis dissimilarity, permutation testing (`n_perm_cl` permutations, BH-adjusted), and
+Cramér's V.
+
+```{r}
+# ---- Parameters -------------------------------------------------------------------
+min_clone_cells_cl <- 5
+min_cells_test_cl  <- 10
+n_perm_cl          <- 999
+patients_cl        <- "separate"   # "separate": patients with both TP53 and non-TP53 mutant clones; "all": any TP53-mutant clone
+label_cut_cl       <- 10
+bar_slot_in_cl     <- 0.24
+clone_types_cl     <- c("TP53-mutant clone", "Non-TP53 mutant clone", "WT clone")
+type_cols_cl       <- setNames(c("#b92831", "#5c6098", "#98c1d9"), clone_types_cl)
+stopifnot(patients_cl %in% c("separate", "all"), exists("clone_call"), exists("hto_negative_cells"))
+
+clone_tokens <- function(x) setdiff(strsplit(x, "_", fixed = TRUE)[[1]], c("Het", "Hom", "Hem", "WT"))
+
+cl_md_cl <- combined_dna_pro@meta.data %>%
+  mutate(cell = rownames(.), Donor = as.character(Donor), Sample = as.character(Sample),
+         Clone = as.character(Clone),
+         Celltype_r = factor(as.character(Celltype_revised_refined), levels = names(ct_cols))) %>%
+  filter(!cell %in% hto_negative_cells, !is.na(Clone), Clone != "", !is.na(Celltype_r))
+if (exclude_followup) cl_md_cl <- cl_md_cl %>% filter(!grepl("FU", Sample))
+
+cl_md_cl <- cl_md_cl %>%
+  left_join(clone_call %>% transmute(Donor = as.character(Donor), Clone = as.character(Clone),
+                                     Clone_TP53 = as.character(Clone_TP53)), by = c("Donor", "Clone")) %>%
+  mutate(CloneType = factor(case_when(
+           Clone == "WT"                                                     ~ "WT clone",
+           (!is.na(Clone_TP53) & Clone_TP53 != "WT") | grepl("TP53", Clone)  ~ "TP53-mutant clone",
+           TRUE                                                              ~ "Non-TP53 mutant clone"),
+           levels = clone_types_cl),
+         key = paste(Donor, Clone, sep = "|"))
+stopifnot(nrow(cl_md_cl) > 0)
+
+clones_cl <- cl_md_cl %>%
+  dplyr::count(Donor, Clone, key, CloneType, name = "n_cells") %>%
+  group_by(Donor) %>%
+  mutate(pct_of_patient = 100 * n_cells / sum(n_cells)) %>%
+  ungroup() %>%
+  mutate(Class       = factor(unname(blast_strat[Donor]), levels = class_levels),
+         shown       = n_cells >= min_clone_cells_cl,
+         Clone_label = vapply(Clone, pretty_clone, character(1), sep = "  |  "))
+
+has_type_cl <- function(tp) unique(clones_cl$Donor[clones_cl$shown & clones_cl$CloneType == tp])
+pts_cl <- has_type_cl("TP53-mutant clone")
+if (patients_cl == "separate") pts_cl <- intersect(pts_cl, has_type_cl("Non-TP53 mutant clone"))
+pts_cl <- sort(pts_cl)
+if (length(pts_cl) == 0) stop("No patient has both a TP53-mutant clone and a non-TP53 mutant clone to show.")
+message("Patients shown: ", paste(pts_cl, collapse = ", "))
+
+ct_lv_cl        <- names(ct_cols)[names(ct_cols) %in% unique(as.character(cl_md_cl$Celltype_r))]
+tab_cl          <- unclass(table(cl_md_cl$key, factor(as.character(cl_md_cl$Celltype_r), levels = ct_lv_cl)))
+cells_by_key_cl <- split(as.integer(factor(as.character(cl_md_cl$Celltype_r), levels = ct_lv_cl)), cl_md_cl$key)
+is_hem_cl       <- ct_lv_cl %in% hem_types
+pct_hem_cl      <- function(k) 100 * sum(tab_cl[k, is_hem_cl]) / sum(tab_cl[k, ])
+
+perm_bc_cl <- function(codes_a, codes_b, n_lv, B) {
+  na   <- length(codes_a); pool <- c(codes_a, codes_b)
+  obs  <- bray_curtis(tabulate(codes_a, n_lv), tabulate(codes_b, n_lv))
+  null <- replicate(B, {
+    s <- sample(pool)
+    bray_curtis(tabulate(s[seq_len(na)], n_lv), tabulate(s[-seq_len(na)], n_lv))
+  })
+  tb <- rbind(tabulate(codes_a, n_lv), tabulate(codes_b, n_lv))
+  tb <- tb[, colSums(tb) > 0, drop = FALSE]
+  v  <- if (ncol(tb) > 1) sqrt(unname(suppressWarnings(chisq.test(tb))$statistic) / sum(tb)) else NA_real_
+  c(BC = obs, p_perm = (sum(null >= obs) + 1) / (B + 1), cramers_v = v)
+}
+
+set.seed(123)
+cmp_cl <- bind_rows(lapply(sort(unique(clones_cl$Donor)), function(pt) {
+  cl <- clones_cl %>% filter(Donor == pt, shown)
+  tp <- cl %>% filter(CloneType == "TP53-mutant clone", n_cells >= min_cells_test_cl) %>% arrange(desc(n_cells))
+  if (nrow(cl) == 0) return(NULL)
+  bind_rows(lapply(seq_len(nrow(cl)), function(i) {
+    out <- data.frame(Donor = pt, Clone = cl$Clone[i], key = cl$key[i], Reference = NA_character_,
+                      ref_key = NA_character_, relation = NA_character_, n_ref = NA_integer_,
+                      shared_mutations = NA_integer_, BC = NA_real_, p_perm = NA_real_, cramers_v = NA_real_,
+                      diff_hem_pp = NA_real_, stringsAsFactors = FALSE)
+    if (nrow(tp) == 0) { out$relation <- "no TP53-mutant clone to compare with"; return(out) }
+    if (cl$key[i] == tp$key[1]) { out$relation <- "reference (largest TP53-mutant clone)"; return(out) }
+    shared <- vapply(tp$Clone, function(r) length(intersect(clone_tokens(cl$Clone[i]), clone_tokens(r))), integer(1))
+    j <- if (cl$CloneType[i] == "Non-TP53 mutant clone" && max(shared) > 0) which.max(shared) else 1L
+    if (tp$key[j] == cl$key[i]) j <- 1L
+    out$Reference <- tp$Clone_label[j]; out$ref_key <- tp$key[j]; out$n_ref <- tp$n_cells[j]
+    out$shared_mutations <- unname(shared[j])
+    out$relation <- if (cl$CloneType[i] == "Non-TP53 mutant clone" && shared[j] > 0) {
+      "closest TP53-mutant clone (shared mutations)"
+    } else "largest TP53-mutant clone"
+    out$diff_hem_pp <- pct_hem_cl(cl$key[i]) - pct_hem_cl(tp$key[j])
+    if (cl$n_cells[i] >= min_cells_test_cl) {
+      r <- perm_bc_cl(cells_by_key_cl[[cl$key[i]]], cells_by_key_cl[[tp$key[j]]], length(ct_lv_cl), n_perm_cl)
+      out$BC <- r[["BC"]]; out$p_perm <- r[["p_perm"]]; out$cramers_v <- r[["cramers_v"]]
+    } else out$relation <- paste0(out$relation, " - too few cells to test")
+    out
+  }))
+})) %>%
+  mutate(q_perm = p.adjust(p_perm, "BH"))
+
+clones_cl <- clones_cl %>%
+  left_join(cmp_cl %>% dplyr::select(-Donor, -Clone), by = "key") %>%
+  mutate(pct_hem = vapply(key, pct_hem_cl, numeric(1)),
+         side_txt = paste0("n = ", n_cells,
+                           ifelse(!is.na(BC), sprintf("  |  BC %.2f%s", BC, ifelse(!is.na(q_perm) & q_perm < 0.05, "*", "")),
+                                  ifelse(!is.na(relation) & grepl("^reference", relation), "  |  reference", ""))))
+save_csv(clones_cl, file.path(out_dir_ntp, "clones_vs_relevant_TP53_clone.csv"), row.names = FALSE)
+
+type_marker_cl <- function(cl) {
+  lapply(clone_types_cl, function(tp) {
+    d <- cl[cl$CloneType == tp, , drop = FALSE]
+    if (nrow(d) == 0) return(NULL)
+    geom_point(data = d, aes(x = -3, y = ykey), inherit.aes = FALSE,
+               shape = 15, size = 2.6, colour = type_cols_cl[[tp]])
+  })
+}
+
+clone_fig_cl <- function(include_wt, tag) {
+  types <- if (include_wt) clone_types_cl else setdiff(clone_types_cl, "WT clone")
+  cl <- clones_cl %>%
+    filter(Donor %in% pts_cl, shown, CloneType %in% types) %>%
+    arrange(Class, Donor, CloneType, desc(n_cells)) %>%
+    mutate(Panel = paste0(Donor, star_donor(Donor), "\n", Class))
+  cl$Panel <- factor(cl$Panel, levels = unique(cl$Panel))
+  cl$ykey  <- factor(cl$key, levels = rev(cl$key))
+
+  comp <- as.data.frame(as.table(tab_cl[cl$key, , drop = FALSE]), stringsAsFactors = FALSE) %>%
+    setNames(c("key", "Celltype_r", "n")) %>%
+    left_join(cl %>% dplyr::select(key, ykey, Panel, n_cells), by = "key") %>%
+    mutate(pct        = 100 * n / n_cells,
+           Celltype_r = factor(Celltype_r, levels = ct_lv_cl),
+           fill_hex   = unname(ct_cols[as.character(Celltype_r)]),
+           txt_col    = label_text_col(fill_hex),
+           label      = ifelse(pct >= label_cut_cl, sprintf("%.0f", pct), ""))
+  stopifnot(all(abs(tapply(comp$pct, comp$key, sum) - 100) < 1e-6))
+
+  lab_map <- setNames(cl$Clone_label, as.character(cl$ykey))
+  note <- paste(c(paste0("Square: red = TP53-mutant clone, purple = non-TP53 mutant clone",
+                         if (include_wt) ", light blue = WT clone" else ""),
+                  "BC: Bray-Curtis dissimilarity vs the clone's relevant TP53-mutant clone (see table); * q < 0.05",
+                  cd3_caption(cl$Donor)), collapse = "\n")
+
+  p <- ggplot(comp, aes(pct, ykey)) +
+    geom_col(aes(fill = Celltype_r), width = 0.8, colour = "white", linewidth = 0.2,
+             position = position_stack(reverse = TRUE)) +
+    geom_text(aes(label = label, colour = txt_col, group = Celltype_r),
+              position = position_stack(vjust = 0.5, reverse = TRUE), size = 2.1, fontface = "bold") +
+    scale_colour_identity() +
+    type_marker_cl(cl) +
+    geom_text(data = cl, aes(x = 102, y = ykey, label = side_txt), inherit.aes = FALSE,
+              hjust = 0, size = 2.4, colour = "grey25") +
+    facet_grid(Panel ~ ., scales = "free_y", space = "free_y", switch = "y") +
+    scale_y_discrete(labels = function(k) unname(lab_map[k])) +
+    scale_x_continuous(breaks = seq(0, 100, 25), expand = c(0, 0)) +
+    scale_fill_manual(values = ct_cols[ct_lv_cl], limits = ct_lv_cl, name = NULL,
+                      guide = guide_legend(nrow = 2, byrow = TRUE, order = 2)) +
+    coord_cartesian(xlim = c(-6, 100), clip = "off") +
+    labs(x = "% of cells in the clone", y = NULL, caption = note) +
+    theme_classic(base_size = 9) +
+    theme(axis.text.y       = element_text(size = 7, colour = "black"),
+          axis.text.x       = element_text(colour = "black"),
+          axis.line         = element_line(linewidth = 0.3),
+          axis.ticks        = element_line(linewidth = 0.3),
+          axis.line.y       = element_blank(), axis.ticks.y = element_blank(),
+          strip.placement   = "outside", strip.background = element_blank(),
+          strip.text.y.left = element_text(angle = 0, face = "bold", hjust = 1, size = 8.5, lineheight = 0.95),
+          panel.spacing.y   = unit(5, "pt"),
+          legend.position   = "bottom", legend.box = "vertical", legend.box.just = "left",
+          legend.text       = element_text(size = 8), legend.key.size = unit(3.5, "mm"),
+          plot.caption      = element_text(size = 7.5, hjust = 0, colour = "grey25"),
+          plot.margin       = margin(6, 110, 6, 6))
+
+  h <- bar_slot_in_cl * nrow(cl) + 0.1 * nlevels(cl$Panel) + 2.3
+  save_plot_pair(p, out_dir_ntp, tag, width = 12, height = h)
+}
+
+png_sep_cl <- clone_fig_cl(include_wt = FALSE, tag = "clones_TP53_mutant_clones_separate_lineage_stacked")
+png_wt_cl  <- clone_fig_cl(include_wt = TRUE,  tag = "clones_TP53_mutant_clones_separate_with_WT_clone_lineage_stacked")
+```
+
+**TP53-mutant clones shown individually (WT clone omitted).**
+
+```{r, out.width="100%", fig.align="center"}
+knitr::include_graphics(png_sep_cl, error = FALSE)
+```
+
+**Same comparison with the WT clone included.**
+
+```{r, out.width="100%", fig.align="center"}
+knitr::include_graphics(png_wt_cl, error = FALSE)
+```
+
+```{r}
+knitr::kable(clones_cl %>%
+               filter(Donor %in% pts_cl, shown) %>%
+               arrange(Class, Donor, CloneType, desc(n_cells)) %>%
+               transmute(Patient = Donor, Diagnosis = Class, Clone = Clone_label, Type = CloneType,
+                         Cells = n_cells, `% of patient` = round(pct_of_patient, 1),
+                         `% HSPC/myeloid/erythroid` = round(pct_hem, 1),
+                         `Compared with` = Reference, `Reference rule` = relation,
+                         `Bray-Curtis` = round(BC, 2), `Cramer's V` = round(cramers_v, 2),
+                         `Difference in % HSPC/myeloid/erythroid (points)` = round(diff_hem_pp, 1),
+                         `p (permutation)` = signif(p_perm, 2), `q (BH)` = signif(q_perm, 2)),
+             caption = "Each DNA clone compared with its relevant TP53-mutant clone in the same patient")
+```
+
+# 9. Inter-sample consistency and heterogeneity of TP53-mutant lineage distributions
+
+Assess how consistently *TP53*-mutant cells distribute across hematopoietic lineages when samples
+are examined individually rather than pooled:
+
+- Vertical stacked bars per sample (full 13-cell-type resolution and 2-group HSPC/myeloid/erythroid
+  vs Non-myeloid split), grouped by diagnosis.
+- Leave-one-donor-out distance from the cohort average composition (Bray–Curtis with multinomial
+  bootstrap 95% intervals and robust MAD z-scores), paired with a composition-independent log2
+  lineage-enrichment distance.
+- Cohort-level variance tests: binomial mixed-effects model for HSPC/myeloid/erythroid share, mean
+  pairwise distances, PERMANOVA across diagnoses, and Kruskal–Wallis test of within-diagnosis
+  dispersion.
+
+```{r}
+out_dir_smp <- init_out_dir("09_Sample_level_TP53_lineage_heterogeneity")
+```
+
+### - Lineage composition of TP53-mutant cells per sample
+
+```{r, fig.width=10.6, fig.height=4.6, out.width="100%", fig.align="center"}
+# ---- Parameters -------------------------------------------------------------------
+unit_smp       <- "Sample"        # "Sample" or "Donor"
+status_smp     <- c("TP53-MUT")   # add "TP53-WT" for a WT reference row
+classes_smp    <- class_levels
+min_cells_smp  <- 20              # samples below this count are drawn faded and excluded from summary tests
+label_cut_smp  <- 12
+label_cut2_smp <- 8
+bar_in_smp     <- 0.34
+stack_from_smp <- "top"
+group_cols_smp <- c("HSPC / myeloid / erythroid" = "#C8553D", "Non-myeloid" = "#3D5A80")
+
+stopifnot(unit_smp %in% c("Sample", "Donor"), stack_from_smp %in% c("top", "bottom"),
+          all(status_smp %in% c("TP53-MUT", "TP53-WT")),
+          all(classes_smp %in% class_levels))
+rev_smp <- stack_from_smp == "bottom"
+
+d_smp <- md_stats %>%
+  filter(as.character(Class) %in% classes_smp, TP53 %in% c("WT", "MUT")) %>%
+  mutate(Unit       = as.character(.data[[unit_smp]]),
+         Status     = factor(paste0("TP53-", TP53), levels = status_smp),
+         Class      = factor(as.character(Class), levels = classes_smp),
+         Celltype_r = factor(as.character(Celltype), levels = names(ct_cols))) %>%
+  filter(!is.na(Status), !is.na(Celltype_r))
+stopifnot(nrow(d_smp) > 0, !anyDuplicated((d_smp %>% distinct(Unit, Class))$Unit))
+
+ct_present_smp <- names(ct_cols)[names(ct_cols) %in% unique(as.character(d_smp$Celltype_r))]
+
+comp_smp <- d_smp %>%
+  dplyr::count(Class, Unit, Status, Celltype_r, name = "n") %>%
+  group_by(Class, Unit, Status) %>%
+  mutate(n_unit = sum(n), pct = 100 * n / n_unit) %>%
+  ungroup() %>%
+  mutate(low_n      = n_unit < min_cells_smp,
+         Celltype_r = factor(as.character(Celltype_r), levels = ct_present_smp),
+         Unit       = factor(Unit, levels = sort(unique(Unit))),
+         fill_hex   = unname(ct_cols[as.character(Celltype_r)]),
+         txt_col    = label_text_col(fill_hex),
+         label      = ifelse(pct >= label_cut_smp & !low_n, sprintf("%.0f", pct), "")) %>%
+  arrange(Class, Unit, Status, Celltype_r)
+save_csv(comp_smp %>% dplyr::select(-fill_hex, -txt_col, -label),
+         file.path(out_dir_smp, paste0("TP53_lineage_composition_per_", tolower(unit_smp), ".csv")),
+         row.names = FALSE)
+
+tot_smp <- comp_smp %>% distinct(Class, Unit, Status, n_unit, low_n)
+print(as.data.frame(tot_smp), row.names = FALSE)
+
+star_smp <- tot_smp %>%
+  filter(as.character(Unit) %in% unique(d_smp$Unit[as.character(d_smp$Donor) %in% cd3_depleted_donors]))
+star_note_smp <- if (nrow(star_smp) > 0) cd3_star_note else NULL
+y_lab_smp     <- if (identical(status_smp, "TP53-MUT")) "% of TP53-mutant cells" else "% of cells"
+
+plot_sample_bars <- function(df, fill_var, cols, txt_colour = NULL, txt_size = 2.1) {
+  ggplot(df, aes(Unit, pct)) +
+    geom_col(aes(fill = .data[[fill_var]], alpha = low_n), width = 0.82, colour = "white", linewidth = 0.25,
+             position = position_stack(reverse = rev_smp)) +
+    { if (is.null(txt_colour)) {
+        geom_text(aes(label = label, colour = txt_col, group = .data[[fill_var]]),
+                  position = position_stack(vjust = 0.5, reverse = rev_smp), size = txt_size, fontface = "bold")
+      } else {
+        geom_text(aes(label = label, group = .data[[fill_var]]), colour = txt_colour,
+                  position = position_stack(vjust = 0.5, reverse = rev_smp), size = txt_size, fontface = "bold")
+      } } +
+    geom_text(data = tot_smp, aes(Unit, 102, label = n_unit), inherit.aes = FALSE,
+              angle = 90, hjust = 0, vjust = 0.5, size = 2.3, colour = "grey30") +
+    geom_text(data = star_smp, aes(Unit, 119, label = "*"), inherit.aes = FALSE,
+              size = 5, fontface = "bold", vjust = 0.75) +
+    facet_grid(Status ~ Class, scales = "free_x", space = "free_x") +
+    scale_fill_manual(values = cols, limits = names(cols), name = NULL,
+                      guide = guide_legend(ncol = 1, reverse = rev_smp)) +
+    scale_colour_identity() +
+    scale_alpha_manual(values = c(`FALSE` = 1, `TRUE` = 0.35), guide = "none") +
+    scale_y_continuous(limits = c(0, 126), breaks = seq(0, 100, 25), expand = c(0, 0)) +
+    labs(x = NULL, y = y_lab_smp, caption = star_note_smp) +
+    theme_classic(base_size = 10) +
+    theme(axis.text.x      = element_text(angle = 90, hjust = 1, vjust = 0.5, colour = "black"),
+          axis.text.y      = element_text(colour = "black"),
+          axis.line        = element_line(linewidth = 0.3),
+          axis.ticks       = element_line(linewidth = 0.3),
+          strip.background = element_blank(),
+          strip.text.x     = element_text(face = "bold", size = 10),
+          strip.text.y     = element_text(face = "bold", size = 9),
+          panel.spacing.x  = unit(0.25, "in"),
+          legend.text      = element_text(size = 8.5),
+          legend.key.size  = unit(4, "mm"),
+          plot.caption     = element_text(size = 8, hjust = 0, colour = "grey25"))
+}
+
+p_smp <- plot_sample_bars(comp_smp, "Celltype_r", ct_cols[ct_present_smp])
+p_smp
+
+w_smp <- bar_in_smp * n_distinct(comp_smp$Unit) + 0.25 * (n_distinct(comp_smp$Class) - 1) + 2.7
+h_smp <- 3.3 * length(status_smp) + 1.3
+tag_smp <- paste0(paste(gsub("-", "_", status_smp), collapse = "_vs_"),
+                  "_lineage_stacked_per_", tolower(unit_smp))
+save_plot_pair(p_smp, out_dir_smp, tag_smp, w_smp, h_smp, limitsize = TRUE)
+```
+
+### - Two lineage groups per sample: HSPC / myeloid / erythroid vs Non-myeloid
+
+```{r, fig.width=10.6, fig.height=4.6, out.width="100%", fig.align="center"}
+comp2_smp <- d_smp %>%
+  mutate(Lineage = factor(ifelse(as.character(Celltype_r) %in% hem_types,
+                                 names(group_cols_smp)[1], names(group_cols_smp)[2]),
+                          levels = names(group_cols_smp))) %>%
+  dplyr::count(Class, Unit, Status, Lineage, name = "n") %>%
+  tidyr::complete(tidyr::nesting(Class, Unit, Status), Lineage, fill = list(n = 0L)) %>%
+  group_by(Class, Unit, Status) %>%
+  mutate(n_unit = sum(n), pct = 100 * n / n_unit) %>%
+  ungroup() %>%
+  mutate(low_n = n_unit < min_cells_smp,
+         Unit  = factor(Unit, levels = levels(comp_smp$Unit)),
+         label = ifelse(pct >= label_cut2_smp & !low_n, sprintf("%.0f", pct), "")) %>%
+  arrange(Class, Unit, Status, Lineage)
+stopifnot(all(abs(tapply(comp2_smp$pct, paste(comp2_smp$Unit, comp2_smp$Status), sum) - 100) < 1e-6))
+save_csv(comp2_smp %>% dplyr::select(-label),
+         file.path(out_dir_smp, paste0("TP53_two_lineage_groups_per_", tolower(unit_smp), ".csv")),
+         row.names = FALSE)
+
+p2_smp <- plot_sample_bars(comp2_smp, "Lineage", group_cols_smp, txt_colour = "white", txt_size = 2.3)
+p2_smp
+
+tag2_smp <- paste0(paste(gsub("-", "_", status_smp), collapse = "_vs_"),
+                   "_two_lineage_groups_stacked_per_", tolower(unit_smp))
+save_plot_pair(p2_smp, out_dir_smp, tag2_smp, w_smp, h_smp, limitsize = TRUE)
+```
+
+```{r}
+hem2_smp <- comp2_smp %>% filter(Lineage == names(group_cols_smp)[1], !low_n)
+summ2_smp <- bind_rows(hem2_smp %>% mutate(Diagnosis = "All"),
+                       hem2_smp %>% mutate(Diagnosis = as.character(Class))) %>%
+  mutate(Diagnosis = factor(Diagnosis, levels = c("All", classes_smp))) %>%
+  group_by(Status, Diagnosis) %>%
+  summarise(n_samples  = n(),
+            median_pct = round(median(pct), 1),
+            IQR_pct    = paste(round(quantile(pct, c(0.25, 0.75)), 1), collapse = " - "),
+            range_pct  = paste(round(range(pct), 1), collapse = " - "),
+            n_above_50 = sum(pct > 50),
+            .groups = "drop")
+save_csv(summ2_smp, file.path(out_dir_smp, paste0("TP53_HSPC_myeloid_erythroid_share_across_",
+                                                  tolower(unit_smp), "s.csv")), row.names = FALSE)
+knitr::kable(summ2_smp,
+             caption = "Share of TP53-mutant cells in HSPC / myeloid / erythroid lineages across samples (%)")
+```
+
+### - Spread of each lineage across samples
+
+```{r}
+spread_smp <- comp_smp %>%
+  filter(!low_n) %>%
+  dplyr::select(Class, Unit, Status, Celltype_r, pct) %>%
+  tidyr::complete(tidyr::nesting(Class, Unit, Status), Celltype_r, fill = list(pct = 0)) %>%
+  group_by(Status, `Cell type` = Celltype_r) %>%
+  summarise(n_samples    = n(),
+            n_with_cells = sum(pct > 0),
+            median_pct   = round(median(pct), 1),
+            IQR_pct      = paste(round(quantile(pct, c(0.25, 0.75)), 1), collapse = " - "),
+            range_pct    = paste(round(range(pct), 1), collapse = " - "),
+            .groups = "drop")
+save_csv(spread_smp, file.path(out_dir_smp, paste0("TP53_lineage_spread_across_",
+                                                   tolower(unit_smp), "s.csv")), row.names = FALSE)
+knitr::kable(spread_smp, caption = "Share of each lineage among TP53-mutant cells across samples (%)")
+```
+
+### - Sample distance from the cohort average distribution
+
+Each sample's 13-cell-type *TP53*-mutant composition is compared against the equal-weighted mean of
+all other patients' reference samples (excluding CD3-depleted donors from the reference mean).
+Multinomial resampling (`n_boot_smp` draws) provides 95% confidence intervals, MAD-scaled robust
+z-scores flag outliers above `z_cut_smp`, and root-mean-square log2 lineage-enrichment distance
+controls for overall sample cell-type composition.
+
+```{r}
+# ---- Parameters -------------------------------------------------------------------
+dist_smp          <- "braycurtis"         # "braycurtis" or "jsd"
+z_cut_smp         <- 2.5
+n_boot_smp        <- 1000
+ref_exclude_smp   <- cd3_depleted_donors
+min_cells_lin_smp <- 10
+het_status_smp    <- "TP53-MUT"
+class_colors_smp  <- c("MDS-LB" = "#4C9BE8", "MDS-IB" = "#F4A259", "AML" = "#BC162E",
+                       "cMDS" = "#7B5EA7", "MPN" = "#2A9D8F")
+stopifnot(dist_smp %in% c("braycurtis", "jsd"), het_status_smp %in% status_smp)
+
+dist_fun_smp <- function(p, q) {
+  if (dist_smp == "braycurtis") return(0.5 * sum(abs(p - q)))
+  m  <- (p + q) / 2
+  kl <- function(a, b) sum(ifelse(a > 0, a * log2(a / b), 0))
+  sqrt(0.5 * kl(p, m) + 0.5 * kl(q, m))
+}
+robust_z_smp <- function(x, ref) {
+  s <- stats::mad(x[ref], na.rm = TRUE)
+  if (!is.finite(s) || s == 0) return(rep(NA_real_, length(x)))
+  (x - stats::median(x[ref], na.rm = TRUE)) / s
+}
+
+cnt_smp <- comp_smp %>%
+  filter(Status == het_status_smp, !low_n) %>%
+  transmute(Unit = as.character(Unit), Celltype_r = as.character(Celltype_r), n) %>%
+  tidyr::pivot_wider(names_from = Celltype_r, values_from = n, values_fill = 0)
+N_smp <- as.matrix(cnt_smp[, -1, drop = FALSE]); rownames(N_smp) <- cnt_smp$Unit
+N_smp <- N_smp[, intersect(ct_present_smp, colnames(N_smp)), drop = FALSE]
+P_smp <- N_smp / rowSums(N_smp)
+
+info_smp <- d_smp %>% mutate(Donor = as.character(Donor)) %>%
+  group_by(Unit) %>% summarise(Class = Class[1], Donor = Donor[1], .groups = "drop")
+info_smp <- info_smp[match(rownames(P_smp), info_smp$Unit), ]
+info_smp$starred <- info_smp$Donor %in% cd3_depleted_donors
+info_smp$in_ref  <- !(info_smp$Donor %in% ref_exclude_smp)
+stopifnot(!anyNA(info_smp$Unit), sum(info_smp$in_ref) >= 4)
+
+ref_use_smp <- function(i) info_smp$in_ref & info_smp$Donor != info_smp$Donor[i]
+ref_for_smp <- function(i) colMeans(P_smp[ref_use_smp(i), , drop = FALSE])
+
+set.seed(123)
+het_smp <- bind_rows(lapply(seq_len(nrow(P_smp)), function(i) {
+  ref <- ref_for_smp(i)
+  bt  <- stats::rmultinom(n_boot_smp, size = sum(N_smp[i, ]), prob = P_smp[i, ])
+  db  <- apply(bt, 2, function(x) dist_fun_smp(x / sum(x), ref))
+  data.frame(Unit = rownames(P_smp)[i], n_cells = sum(N_smp[i, ]),
+             distance = dist_fun_smp(P_smp[i, ], ref),
+             ci_low = unname(quantile(db, 0.025)), ci_high = unname(quantile(db, 0.975)),
+             pct_hem = 100 * sum(P_smp[i, colnames(P_smp) %in% hem_types]),
+             pct_hem_ref = 100 * sum(ref[names(ref) %in% hem_types]))
+})) %>%
+  bind_cols(info_smp[, c("Class", "Donor", "starred", "in_ref")]) %>%
+  mutate(z_distance = robust_z_smp(distance, in_ref),
+         z_pct_hem  = robust_z_smp(pct_hem, in_ref),
+         flagged    = !is.na(z_distance) & z_distance > z_cut_smp,
+         Label      = paste0(Unit, ifelse(starred, " *", "")))
+cut_dist_smp <- median(het_smp$distance[het_smp$in_ref]) + z_cut_smp * stats::mad(het_smp$distance[het_smp$in_ref])
+
+dev_smp <- bind_rows(lapply(seq_len(nrow(P_smp)), function(i)
+  data.frame(Unit = rownames(P_smp)[i], Celltype_r = colnames(P_smp),
+             dev_pp = 100 * (P_smp[i, ] - ref_for_smp(i)))))
+
+enr_smp <- md_stats %>%
+  filter(as.character(Class) %in% classes_smp, TP53 %in% c("WT", "MUT")) %>%
+  mutate(Unit = as.character(.data[[unit_smp]]), ct = as.character(Celltype),
+         TP53 = factor(as.character(TP53), levels = c("WT", "MUT"))) %>%
+  filter(Unit %in% rownames(P_smp), !is.na(ct)) %>%
+  dplyr::count(Unit, ct, TP53, name = "n", .drop = FALSE) %>%
+  tidyr::pivot_wider(names_from = TP53, values_from = n, values_fill = 0) %>%
+  mutate(Total = MUT + WT) %>%
+  group_by(Unit) %>%
+  mutate(overall = 100 * sum(MUT) / sum(Total)) %>%
+  ungroup() %>%
+  mutate(log2E = ifelse(Total >= min_cells_lin_smp,
+                        log2((100 * MUT / Total + 0.5) / (overall + 0.5)), NA_real_))
+E_smp <- enr_smp %>% dplyr::select(Unit, ct, log2E) %>%
+  tidyr::pivot_wider(names_from = ct, values_from = log2E)
+E_mat_smp <- as.matrix(E_smp[, -1, drop = FALSE]); rownames(E_mat_smp) <- E_smp$Unit
+E_mat_smp <- E_mat_smp[rownames(P_smp), , drop = FALSE]
+
+het_smp$enrich_distance <- vapply(seq_len(nrow(E_mat_smp)), function(i) {
+  ref <- colMeans(E_mat_smp[ref_use_smp(i), , drop = FALSE], na.rm = TRUE)
+  ok  <- !is.na(E_mat_smp[i, ]) & is.finite(ref)
+  if (sum(ok) >= 4) sqrt(mean((E_mat_smp[i, ok] - ref[ok])^2)) else NA_real_
+}, numeric(1))
+het_smp <- het_smp %>%
+  mutate(z_enrich       = robust_z_smp(enrich_distance, in_ref),
+         flagged_enrich = !is.na(z_enrich) & z_enrich > z_cut_smp) %>%
+  arrange(desc(distance))
+save_csv(het_smp, file.path(out_dir_smp, "heterogeneity_distance_from_average_per_sample.csv"), row.names = FALSE)
+
+het_smp$Label <- factor(het_smp$Label, levels = rev(het_smp$Label))
+dev_smp <- dev_smp %>%
+  left_join(het_smp %>% dplyr::select(Unit, Label), by = "Unit") %>%
+  mutate(Celltype_r = factor(Celltype_r, levels = colnames(P_smp)))
+lim_dev_smp <- max(abs(dev_smp$dev_pp))
+
+p_rank_smp <- ggplot(het_smp, aes(distance, Label)) +
+  annotate("rect", xmin = cut_dist_smp, xmax = Inf, ymin = -Inf, ymax = Inf, fill = "grey92") +
+  geom_vline(xintercept = cut_dist_smp, linetype = "dashed", linewidth = 0.3) +
+  geom_segment(aes(x = ci_low, xend = ci_high, yend = Label), linewidth = 0.5, colour = "grey55") +
+  geom_point(aes(fill = Class, size = n_cells, colour = flagged), shape = 21, stroke = 0.7) +
+  scale_fill_manual(values = class_colors_smp, name = "Diagnosis",
+                    guide = guide_legend(override.aes = list(size = 3, colour = "white"))) +
+  scale_colour_manual(values = c(`FALSE` = "white", `TRUE` = "black"), guide = "none") +
+  scale_size_area(max_size = 5, name = "TP53-mutant\ncells") +
+  scale_x_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.05))) +
+  labs(x = if (dist_smp == "braycurtis") "Bray-Curtis distance from the average distribution"
+           else "Jensen-Shannon distance from the average distribution",
+       y = NULL, title = "Distance from the average",
+       subtitle = sprintf("black ring / grey area: robust z > %g; bar: 95%% bootstrap interval", z_cut_smp)) +
+  theme_classic(base_size = 9) +
+  theme(axis.text = element_text(colour = "black"), axis.text.y = element_text(face = "bold"),
+        plot.title = element_text(face = "bold", size = 10),
+        plot.subtitle = element_text(size = 7.5, colour = "grey35"),
+        legend.key.size = unit(3.5, "mm"), legend.title = element_text(size = 8, face = "bold"))
+
+p_dev_smp <- ggplot(dev_smp, aes(Celltype_r, Label, fill = dev_pp)) +
+  geom_tile(colour = "white", linewidth = 0.5) +
+  geom_text(data = dev_smp %>% filter(abs(dev_pp) >= 10), aes(label = sprintf("%+.0f", dev_pp)),
+            size = 2.1, colour = "grey10") +
+  scale_fill_gradient2(low = "#2166ac", mid = "#f7f7f7", high = "#b92831", midpoint = 0,
+                       limits = c(-lim_dev_smp, lim_dev_smp), name = "Difference from\naverage (% points)") +
+  scale_x_discrete(expand = c(0, 0)) + scale_y_discrete(expand = c(0, 0)) +
+  labs(x = NULL, y = NULL, title = "Which lineages differ") +
+  theme_classic(base_size = 9) +
+  theme(axis.line = element_blank(), axis.ticks = element_blank(),
+        axis.text.x = element_text(angle = 45, hjust = 1, colour = "black"),
+        axis.text.y = element_blank(),
+        plot.title = element_text(face = "bold", size = 10),
+        legend.key.size = unit(3.5, "mm"), legend.title = element_text(size = 8, face = "bold"))
+
+p_het_smp <- (p_rank_smp | p_dev_smp) +
+  plot_layout(widths = c(1, 1.25), guides = "collect") +
+  plot_annotation(caption = if (any(het_smp$starred)) cd3_star_note else NULL,
+                  theme = theme(plot.caption = element_text(size = 8, hjust = 0, colour = "grey25")))
+png_het_smp <- save_plot_pair(p_het_smp, out_dir_smp, "heterogeneity_distance_from_average",
+                              width = 11.5, height = 0.24 * nrow(het_smp) + 2.2, limitsize = TRUE)
+```
+
+```{r, out.width="100%", fig.align="center"}
+knitr::include_graphics(png_het_smp, error = FALSE)
+```
+
+```{r}
+knitr::kable(het_smp %>%
+               transmute(Sample = as.character(Label), Diagnosis = Class, `TP53-mutant cells` = n_cells,
+                         Distance = round(distance, 3),
+                         `95% interval` = sprintf("%.3f - %.3f", ci_low, ci_high),
+                         `Robust z` = round(z_distance, 1), Flagged = flagged,
+                         `% HSPC/myeloid/erythroid` = round(pct_hem, 1),
+                         `Same, average` = round(pct_hem_ref, 1),
+                         `Enrichment distance (log2)` = round(enrich_distance, 2),
+                         `Robust z (enrichment)` = round(z_enrich, 1), `Flagged (enrichment)` = flagged_enrich),
+             caption = "Samples ranked by distance from the average lineage distribution of TP53-mutant cells")
+```
+
+### - Cohort-level heterogeneity and diagnosis effect
+
+```{r}
+use_smp <- info_smp$in_ref
+D_smp <- outer(which(use_smp), which(use_smp),
+               Vectorize(function(i, j) dist_fun_smp(P_smp[i, ], P_smp[j, ])))
+dimnames(D_smp) <- list(rownames(P_smp)[use_smp], rownames(P_smp)[use_smp])
+cls_smp <- as.character(info_smp$Class[use_smp])
+
+pair_smp <- bind_rows(
+  data.frame(Group = "All samples", n_samples = nrow(D_smp),
+             mean_pairwise_distance = mean(D_smp[upper.tri(D_smp)])),
+  bind_rows(lapply(unique(cls_smp), function(g) {
+    idx <- which(cls_smp == g)
+    data.frame(Group = g, n_samples = length(idx),
+               mean_pairwise_distance = if (length(idx) >= 2) mean(D_smp[idx, idx][upper.tri(D_smp[idx, idx])]) else NA_real_)
+  }))) %>% mutate(mean_pairwise_distance = round(mean_pairwise_distance, 3))
+
+hem_n_smp <- data.frame(Unit = rownames(N_smp),
+                        n_hem = rowSums(N_smp[, colnames(N_smp) %in% hem_types, drop = FALSE]),
+                        n_non = rowSums(N_smp[, !colnames(N_smp) %in% hem_types, drop = FALSE]))[use_smp, ]
+chi_smp <- suppressWarnings(chisq.test(as.matrix(hem_n_smp[, c("n_hem", "n_non")])))
+two_smp <- data.frame(Measure = "Chi-square test of equal share across samples",
+                      Value = sprintf("X2 = %.0f, df = %d, p = %s", chi_smp$statistic, chi_smp$parameter,
+                                      format.pval(chi_smp$p.value, digits = 2)))
+if (requireNamespace("lme4", quietly = TRUE)) {
+  fit_smp <- suppressMessages(lme4::glmer(cbind(n_hem, n_non) ~ 1 + (1 | Unit), data = hem_n_smp, family = binomial))
+  b0 <- unname(lme4::fixef(fit_smp)[1]); sd_u <- as.numeric(attr(lme4::VarCorr(fit_smp)$Unit, "stddev"))
+  two_smp <- bind_rows(two_smp,
+    data.frame(Measure = c("Typical sample, % HSPC/myeloid/erythroid (mixed model)",
+                           "Between-sample SD (logit scale)",
+                           "Range expected for 95% of samples (%)"),
+               Value = c(sprintf("%.1f", 100 * plogis(b0)), sprintf("%.2f", sd_u),
+                         sprintf("%.1f - %.1f", 100 * plogis(b0 - 1.96 * sd_u), 100 * plogis(b0 + 1.96 * sd_u)))))
+} else message("lme4 not installed - mixed model skipped")
+
+permanova_smp <- function(D, g, B = 999) {
+  g <- factor(g); n <- length(g); a <- nlevels(g)
+  f_stat <- function(gr) {
+    sst <- sum(D[upper.tri(D)]^2) / n
+    ssw <- sum(vapply(levels(gr), function(l) {
+      idx <- which(gr == l); Dl <- D[idx, idx, drop = FALSE]
+      if (length(idx) < 2) 0 else sum(Dl[upper.tri(Dl)]^2) / length(idx)
+    }, numeric(1)))
+    c(F = ((sst - ssw) / (a - 1)) / (ssw / (n - a)), R2 = (sst - ssw) / sst)
+  }
+  obs  <- f_stat(g)
+  perm <- replicate(B, f_stat(sample(g))[["F"]])
+  c(obs, p = (sum(perm >= obs[["F"]]) + 1) / (B + 1))
+}
+
+big_smp <- names(which(table(cls_smp) >= 3))
+dx_smp  <- NULL
+if (length(big_smp) >= 2) {
+  keep <- cls_smp %in% big_smp
+  set.seed(123)
+  pm <- permanova_smp(D_smp[keep, keep], cls_smp[keep])
+  disp <- vapply(which(keep), function(k) {
+    same <- setdiff(which(keep & cls_smp == cls_smp[k]), k)
+    dist_fun_smp(P_smp[use_smp, , drop = FALSE][k, ], colMeans(P_smp[use_smp, , drop = FALSE][same, , drop = FALSE]))
+  }, numeric(1))
+  kw <- kruskal.test(disp, factor(cls_smp[keep]))
+  disp_med <- tapply(disp, cls_smp[keep], median)
+  dx_smp <- data.frame(
+    Measure = c(sprintf("PERMANOVA, diagnosis (%s)", paste(big_smp, collapse = ", ")),
+                "Median distance to own diagnosis average",
+                "Kruskal-Wallis, spread differs between diagnoses"),
+    Value = c(sprintf("pseudo-F = %.2f, R2 = %.2f, p = %.3f", pm[["F"]], pm[["R2"]], pm[["p"]]),
+              paste(sprintf("%s %.2f", names(disp_med), disp_med), collapse = "; "),
+              sprintf("p = %s", format.pval(kw$p.value, digits = 2))))
+} else message("Fewer than two diagnoses with >= 3 scored samples - diagnosis tests skipped")
+
+save_csv(pair_smp, file.path(out_dir_smp, "heterogeneity_mean_pairwise_distance.csv"), row.names = FALSE)
+save_csv(bind_rows(two_smp, dx_smp), file.path(out_dir_smp, "heterogeneity_cohort_tests.csv"), row.names = FALSE)
+knitr::kable(pair_smp, caption = "Mean pairwise distance between samples (CD3-depleted patients excluded)")
+knitr::kable(bind_rows(two_smp, dx_smp), caption = "Cohort-level heterogeneity of TP53-mutant lineage distributions")
+```
+
+# 10. Single-cell VAF of independent versus co-occurring DTA mutations
+
+Compare single-cell variant allele frequencies `(HET + 2 * HOM) / (2 * genotyped cells)` in baseline
+samples across patients carrying *DNMT3A*, *TET2*, or *ASXL1* (DTA) mutations alongside *TP53*
+mutations, stratified by whether each DTA variant resides in an **Independent** clone (`<= 10%` of
+its mutant cells are *TP53*-mutant) or **Co-occurring** with *TP53*.
+
+```{r}
+out_dir_vaf <- init_out_dir("10_DTA_vs_TP53_single_cell_VAF")
+```
+
+### - Single-cell VAF of TP53 and DTA mutations per patient
+
+```{r}
+# ---- Parameters -------------------------------------------------------------------
+dta_genes_vaf          <- c("DNMT3A", "TET2", "ASXL1")
+genes_vaf              <- dta_genes_vaf     # NULL = include all non-TP53 variants
+max_pct_tp53_indep_vaf <- 10
+min_free_cells_vaf     <- 10
+ancestral_as_vaf       <- "Co-occurring"    # "Co-occurring" or "Independent"
+exclude_variants_vaf   <- list(PT18 = c("PHF6"))
+bar_in_vaf             <- 0.5
+blocks_vaf             <- c("Independent", "Co-occurring")
+type_cols_vaf          <- c("TP53" = "#b92831", "DTA" = "#F4A259", "Other" = "grey60")
+stopifnot(ancestral_as_vaf %in% blocks_vaf, exists("clone_call"))
+
+meta_vaf <- combined_dna_pro@meta.data
+meta_vaf$Donor  <- as.character(meta_vaf$Donor)
+meta_vaf$Sample <- as.character(meta_vaf$Sample)
+var_cols_vaf <- grep("_c\\.", colnames(meta_vaf), value = TRUE)
+stopifnot(length(var_cols_vaf) > 0)
+
+md_vaf <- md %>%
+  mutate(Donor = as.character(Donor)) %>%
+  left_join(clone_call %>% mutate(Donor = as.character(Donor)) %>% dplyr::select(Donor, Clone, Clone_TP53),
+            by = c("Donor", "Clone")) %>%
+  mutate(TP53_free = TP53 == "WT" & !is.na(Clone_TP53) & Clone_TP53 == "WT")
+
+vaf_tab <- bind_rows(lapply(sort(unique(meta_vaf$Donor)), function(pt) {
+  base <- meta_vaf[meta_vaf$Sample == pt, , drop = FALSE]
+  if (nrow(base) == 0) return(NULL)
+  vc  <- var_cols_vaf[vapply(var_cols_vaf, function(v) any(geno_num(base[[v]]) %in% c(1, 2, 3)), logical(1))]
+  ex  <- exclude_variants_vaf[[pt]]
+  if (!is.null(ex)) vc <- vc[!sub("_.*", "", vc) %in% ex]
+  tp  <- vc[grepl("^TP53_", vc)]
+  oth <- setdiff(vc, tp)
+  if (!is.null(genes_vaf)) oth <- oth[sub("_.*", "", oth) %in% genes_vaf]
+  if (length(oth) == 0 || length(tp) == 0) return(NULL)
+
+  d_pt <- md_vaf[md_vaf$Donor == pt, , drop = FALSE]
+  bind_rows(lapply(c(tp, oth), function(v) {
+    g    <- geno_num(base[[v]])
+    n_g  <- sum(g %in% c(0, 1, 2)); het <- sum(g == 1, na.rm = TRUE); hom <- sum(g == 2, na.rm = TRUE)
+    gene <- sub("_.*", "", v)
+    out  <- data.frame(Patient = pt, variant_column = v, Mutation = short_mut(v), Gene = gene,
+                       Type = if (gene == "TP53") "TP53" else if (gene %in% dta_genes_vaf) "DTA" else "Other",
+                       n_genotyped = n_g, n_HET = het, n_HOM = hom,
+                       sc_VAF        = if (n_g > 0) 100 * (het + 2 * hom) / (2 * n_g) else NA_real_,
+                       pct_mut_cells = if (n_g > 0) 100 * (het + hom) / n_g else NA_real_,
+                       n_mut_TP53_called = NA_integer_, pct_with_TP53 = NA_real_, n_TP53_free = NA_integer_,
+                       pattern = NA_character_)
+    if (gene != "TP53") {
+      mut <- d_pt[geno_num(d_pt[[v]]) %in% c(1, 2), , drop = FALSE]
+      out$n_mut_TP53_called <- nrow(mut)
+      out$pct_with_TP53     <- round(100 * sum(mut$TP53 == "MUT") / max(nrow(mut), 1), 1)
+      out$n_TP53_free       <- sum(mut$TP53_free)
+      out$pattern <- if (out$pct_with_TP53 <= max_pct_tp53_indep_vaf) "independent"
+                     else if (out$n_TP53_free >= min_free_cells_vaf) "ancestral" else "co-occurring"
+    }
+    out
+  }))
+})) %>%
+  mutate(Block = case_when(Type == "TP53"            ~ NA_character_,
+                           pattern == "independent"  ~ "Independent",
+                           pattern == "ancestral"    ~ ancestral_as_vaf,
+                           TRUE                      ~ "Co-occurring"),
+         Type  = factor(Type, levels = names(type_cols_vaf)))
+stopifnot(nrow(vaf_tab) > 0, !anyNA(vaf_tab$sc_VAF))
+print(vaf_tab %>% dplyr::select(-variant_column) %>% mutate(across(c(sc_VAF, pct_mut_cells), ~ round(.x, 2))),
+      row.names = FALSE)
+save_csv(vaf_tab, file.path(out_dir_vaf, "single_cell_VAF_TP53_and_DTA_per_patient.csv"), row.names = FALSE)
+
+block_data_vaf <- function(blk) {
+  pts <- unique(vaf_tab$Patient[!is.na(vaf_tab$Block) & vaf_tab$Block == blk])
+  vaf_tab %>%
+    filter(Patient %in% pts, Type == "TP53" | (!is.na(Block) & Block == blk)) %>%
+    arrange(Patient, Type, desc(sc_VAF)) %>%
+    mutate(Panel      = paste0(Patient, star_donor(Patient)),
+           xkey       = factor(paste(Patient, variant_column, sep = "|"),
+                               levels = unique(paste(Patient, variant_column, sep = "|"))),
+           BlockShown = blk)
+}
+blk_vaf <- setNames(lapply(blocks_vaf, block_data_vaf), blocks_vaf)
+blk_vaf <- blk_vaf[vapply(blk_vaf, nrow, integer(1)) > 0]
+stopifnot(length(blk_vaf) > 0)
+
+y_max_vaf <- max(10, ceiling(max(vaf_tab$sc_VAF) * 1.18 / 10) * 10)
+xlab_vaf  <- setNames(vaf_tab$Mutation, paste(vaf_tab$Patient, vaf_tab$variant_column, sep = "|"))
+blk_title_vaf <- c("Independent"  = "DTA mutation independent of TP53",
+                   "Co-occurring" = "DTA mutation co-occurring with TP53")
+
+block_plot_vaf <- function(d, show_legend) {
+  blk <- d$BlockShown[1]
+  ggplot(d, aes(xkey, sc_VAF, fill = Type)) +
+    geom_col(width = 0.72, colour = "white", linewidth = 0.2) +
+    geom_text(aes(label = sprintf("%.1f", sc_VAF)), vjust = -0.45, size = 2.5, colour = "grey20") +
+    facet_grid(. ~ Panel, scales = "free_x", space = "free_x") +
+    scale_x_discrete(labels = function(k) unname(xlab_vaf[k])) +
+    scale_fill_manual(values = type_cols_vaf, limits = levels(droplevels(vaf_tab$Type)), name = NULL,
+                      guide = if (show_legend) guide_legend(nrow = 1) else "none") +
+    scale_y_continuous(limits = c(0, y_max_vaf), expand = c(0, 0)) +
+    labs(x = NULL, y = "Single-cell VAF (%)", title = blk_title_vaf[[blk]]) +
+    theme_classic(base_size = 10) +
+    theme(axis.text.x      = element_text(angle = 45, hjust = 1, colour = "black", size = 8),
+          axis.text.y      = element_text(colour = "black"),
+          axis.line        = element_line(linewidth = 0.3),
+          axis.ticks       = element_line(linewidth = 0.3),
+          strip.background = element_blank(),
+          strip.text       = element_text(face = "bold", size = 10),
+          panel.spacing.x  = unit(0.3, "in"),
+          plot.title       = element_text(face = "bold", size = 11),
+          legend.position  = "top", legend.justification = "left",
+          legend.key.size  = unit(4, "mm"), legend.text = element_text(size = 9))
+}
+
+blk_w_vaf <- vapply(blk_vaf, function(d) bar_in_vaf * nrow(d) + 0.3 * (n_distinct(d$Patient) - 1), numeric(1))
+rows_vaf <- lapply(seq_along(blk_vaf), function(i) {
+  patchwork::wrap_elements(full =
+    block_plot_vaf(blk_vaf[[i]], show_legend = i == 1) + plot_spacer() +
+      plot_layout(widths = unit(c(blk_w_vaf[[i]], 1), c("in", "null"))))
+})
+p_vaf <- wrap_plots(rows_vaf, ncol = 1) +
+  plot_annotation(caption = cd3_caption(unlist(lapply(blk_vaf, `[[`, "Patient"))),
+                  theme = theme(plot.caption = element_text(size = 8, hjust = 0, colour = "grey25")))
+
+png_vaf <- save_plot_pair(p_vaf, out_dir_vaf, "single_cell_VAF_TP53_and_DTA_independent_vs_cooccurring",
+                          width = max(blk_w_vaf) + 1.6, height = 3.5 * length(blk_vaf) + 0.5)
+```
+
+```{r, out.width="100%", fig.align="center"}
+knitr::include_graphics(png_vaf, error = FALSE)
+```
+
+### - VAF comparison: independent vs co-occurring DTA mutations
+
+```{r}
+nt_vaf <- vaf_tab %>% filter(Type != "TP53") %>% mutate(Block = factor(Block, levels = blocks_vaf))
+
+summ_vaf <- nt_vaf %>% group_by(Block) %>%
+  summarise(n_mutations   = n(),
+            n_patients    = n_distinct(Patient),
+            median_sc_VAF = round(median(sc_VAF), 1),
+            IQR_sc_VAF    = paste(round(quantile(sc_VAF, c(0.25, 0.75)), 1), collapse = " - "),
+            range_sc_VAF  = paste(round(range(sc_VAF), 1), collapse = " - "),
+            .groups = "drop")
+wt_vaf <- if (all(table(nt_vaf$Block)[blocks_vaf] >= 2)) {
+  suppressWarnings(wilcox.test(sc_VAF ~ Block, data = nt_vaf, exact = FALSE))
+} else NULL
+message("sc VAF, Independent vs Co-occurring: Wilcoxon p = ",
+        if (!is.null(wt_vaf)) signif(wt_vaf$p.value, 3) else "not tested (fewer than 2 mutations in a class)")
+save_csv(summ_vaf, file.path(out_dir_vaf, "single_cell_VAF_independent_vs_cooccurring_summary.csv"), row.names = FALSE)
+
+knitr::kable(summ_vaf, caption = sprintf("Single-cell VAF of DTA mutations by class (Wilcoxon p = %s)",
+                                         if (!is.null(wt_vaf)) signif(wt_vaf$p.value, 2) else "not tested"))
+knitr::kable(nt_vaf %>% arrange(Block, Patient, desc(sc_VAF)) %>%
+               transmute(Class = Block, Patient, Mutation, `sc VAF (%)` = round(sc_VAF, 1),
+                         `Mutant cells (%)` = round(pct_mut_cells, 1), `Genotyped cells` = n_genotyped,
+                         `Mutant cells with a TP53 call` = n_mut_TP53_called,
+                         `% of them TP53-MUT` = pct_with_TP53, `In a TP53-WT clone` = n_TP53_free,
+                         Pattern = pattern),
+             caption = "DTA mutations: single-cell VAF and relation to TP53")
+```
+
+```{r}
+sessionInfo()
+```

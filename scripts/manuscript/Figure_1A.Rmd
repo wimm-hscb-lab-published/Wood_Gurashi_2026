@@ -131,17 +131,17 @@ Oncoprint (Fig. 1A)
 
 Layout:
 
-- **Left panel** — TP53 paired barplot, mutation matrix, and the Cytogenetics
+- **Left panel** — *TP53* paired barplot, mutation matrix, and the Cytogenetics
   and Diagnosis tracks, split into WHO Monoallelic / WHO Biallelic.
 - **Right panel, top** — annotation-only heatmap with the same column split,
   grouped under "Determined from bulk" (WHO class, ICC class) and "Inferred from
-  single-cell" (SC class, TP53 clone CNAs, TP53 clone evol., Co-mutations).
+  single-cell" (SC class, *TP53* clone CNAs, *TP53* clone evol., Co-mutations).
 - **Right panel, bottom** — all legends packed in a single boxed block.
 
 ## - Loading input files
 
 Here we load the CSV files containing clinical, mutation, laboratory and
-single-cell metadata, plus the per-patient TP53 mutation counts used by the
+single-cell metadata, plus the per-patient *TP53* mutation counts used by the
 paired barplot above the matrix.
 
 ```{r}
@@ -183,7 +183,7 @@ than by balancing interacting scale factors.
 - `sq_side_cm` — side of the mutation square.
 - `row_gap_cm` — blank space between adjacent gene rows.
 - `col_gap_cm` — blank space between adjacent patient columns.
-- `tp53_bar_h_cm` — height of the paired TP53 count barplot track.
+- `tp53_bar_h_cm` — height of the paired *TP53* count barplot track.
 - `split_gap_mm` — gap between the WHO Monoallelic and WHO Biallelic blocks,
   shared by the left and right panels so their columns line up.
 
@@ -498,6 +498,37 @@ colors_top_annotation <-  list(
 )
 ```
 
+### - Gene symbol labels
+
+*TP53* is a gene symbol, so it is drawn in italics wherever it appears in the
+figures. Legend titles take the mixed bold / bold-italic labels directly.
+
+Annotation names need one extra step. ComplexHeatmap sizes the margin for an
+annotation name from its plain text, so an italic label passed through
+`annotation_label` is measured by its code and pushes the plot off the canvas.
+The *TP53* track names are therefore kept as plain text but made invisible
+(`col = NA`), which reserves exactly the original space, and the italic label is
+drawn on top with `draw_anno_name()` once the heatmap has been drawn.
+
+```{r}
+lab_tp53_variants   <- expression(bolditalic("TP53") ~ bold("variants"))
+lab_tp53_cnas       <- expression(bolditalic("TP53") ~ bold("clone CNAs"))
+lab_tp53_evol       <- expression(bolditalic("TP53") ~ bold("clone evolution"))
+lab_tp53_evol_short <- expression(bolditalic("TP53") ~ bold("clone evol."))
+
+# Draw `label` where the left-side name of annotation `anno` sits. `offset` and
+# `rot` must match that annotation's annotation_name_offset / annotation_name_rot
+# (ComplexHeatmap's default offset is 1 mm).
+draw_anno_name <- function(anno, label, gp, offset = unit(1, "mm"), rot = 0) {
+  decorate_annotation(anno, slice = 1, {
+    grid.text(label,
+              x = unit(0, "npc") - offset, y = unit(0.5, "npc"),
+              just = if (rot == 0) "right" else c("centre", "bottom"),
+              rot = rot, gp = gp)
+  })
+}
+```
+
 ### - Legends
 
 All legends are built by hand so their labels can differ from the factor levels
@@ -509,7 +540,7 @@ the tracks.
 Arrangement (matching the target layout):
 
 - Row 1: Variant detection | Cytogenetics | Diagnosis
-- Row 2: [WHO class / SC class] | ICC class | [TP53 clone evolution / TP53 clone CNAs] | Co-mutations
+- Row 2: [WHO class / SC class] | ICC class | [*TP53* clone evolution / *TP53* clone CNAs] | Co-mutations
 
 ```{r}
 lgd_title_gp  <- gpar(fontsize = 11, fontfamily = "sans", fontface = "bold")
@@ -557,12 +588,12 @@ lgd_sc <- make_lgd("SC class", "SC class",
                    c('Bi Allelic', 'Mono Allelic'),
                    c('Multi-hit', 'Single-hit'))
 
-lgd_evo <- make_lgd(expression(bolditalic("TP53") ~ bold("clone evolution")),
+lgd_evo <- make_lgd(lab_tp53_evol,
                     "TP53 clone evolution",
                     c('Linear', 'Parallel', 'Undetermined'),
                     ncol = 2, by_row = TRUE)
 
-lgd_cna <- make_lgd("TP53 clone CNAs", "TP53 clone CNAs",
+lgd_cna <- make_lgd(lab_tp53_cnas, "TP53 clone CNAs",
                     c('Yes', 'No'),
                     nrow = 1)
 
@@ -587,7 +618,7 @@ lgd_all <- packLegend(lgd_row1, lgd_row2,
 
 ### - Left panel annotations
 
-Top: the paired TP53 count barplot (bulk left in black, single cell right in
+Top: the paired *TP53* count barplot (bulk left in black, single cell right in
 green). Bottom: Cytogenetics, Diagnosis.
 
 ```{r}
@@ -626,7 +657,9 @@ top_ha <- HeatmapAnnotation(
   annotation_name_rot = 90,
   # Clear the tick labels of the custom y axis.
   annotation_name_offset = unit(8, "mm"),
-  annotation_name_gp = gpar(fontsize = 12, fontfamily = 'sans', fontface = 'bold')
+  # The plain name is invisible; the italic one is drawn in draw_fig1A().
+  annotation_name_gp = gpar(fontsize = 12, fontfamily = 'sans', fontface = 'bold',
+                            col = NA)
 )
 
 # ---- Bottom annotation ------------------------------------------------------
@@ -676,7 +709,9 @@ right_ha <- HeatmapAnnotation(
   show_annotation_name = TRUE,
   annotation_name_side = "left",
   show_legend = FALSE,
-  annotation_name_gp = right_name_gp
+  # TP53 track names are invisible here; the italic ones are drawn in draw_fig1A().
+  annotation_name_gp = gpar(fontsize = 10, fontfamily = "sans", fontface = "bold",
+                            col = ifelse(grepl("TP53", right_labels), NA, "black"))
 )
 
 # Patient IDs under the right panel.
@@ -813,6 +848,15 @@ draw_fig1A <- function() {
               just = c("left", "bottom"), gp = header_gp)
   })
 
+  # Italic TP53 track names (see "Gene symbol labels").
+  draw_anno_name("TP53 variants", lab_tp53_variants,
+                 gp = gpar(fontsize = 12, fontfamily = "sans"),
+                 offset = unit(8, "mm"), rot = 90)
+  draw_anno_name("TP53 clone CNAs", lab_tp53_cnas,
+                 gp = gpar(fontsize = 10, fontfamily = "sans"))
+  draw_anno_name("TP53 clone evolution", lab_tp53_evol_short,
+                 gp = gpar(fontsize = 10, fontfamily = "sans"))
+
   # Right panel, bottom: boxed legend block
   seekViewport("fig1a_layout")
   pushViewport(viewport(layout.pos.row = 2, layout.pos.col = 2, name = "fig1a_legend"))
@@ -855,29 +899,55 @@ draw_fig1A()
 invisible(dev.off())
 ```
 
-# 3) PTs subsets
+### - Per-patient oncoprints (Ext. Fig. 1A)
+
+One single-column oncoprint per patient, saved as PNG and PDF under
+`results/figures/Additional/Ext_Fig_1A`.
 
 ```{r}
-dir.create(path = paste(results_folder, '/figures/Additional', sep = ''), showWarnings = F)
+ext_fig1a_dir <- file.path(results_folder, "figures", "Additional", "Ext_Fig_1A")
+dir.create(path = ext_fig1a_dir, recursive = TRUE, showWarnings = FALSE)
 
 subset_tracks <- c('Cytogenetics', 'Diagnosis', 'WHO class', 'ICC class',
                    'SC class', 'TP53 clone CNAs', 'TP53 clone evolution', 'Co-mutations')
 
+blast_ymax   <- max(20, ceiling(max(Laboratory_data$Blast.count, na.rm = TRUE) / 10) * 10)
+blast_bar_cm <- 1.6
+
+pt_label_gp <- gpar(fontsize = 10, fontfamily = "sans", fontface = "bold")
+left_lbl_cm <- convertWidth(max_text_width(c("Blast %", subset_tracks), gp = pt_label_gp),
+                            "cm", valueOnly = TRUE)
+
+pt_width_cm  <- max(4.5, left_lbl_cm + 0.8) + cell_w_cm + 0.8
+# Height of everything except the gene rows; those are added per patient,
+# since each plot only shows the genes mutated in that patient.
+pt_fixed_h_cm <- tp53_bar_h_cm + blast_bar_cm +
+                 length(subset_tracks) * (cell_w_cm + 0.075) + 2.4
+
 for (selected_pt in pt_order) {
 
-  Laboratory_data_subset <- Laboratory_data[selected_pt,1,drop=FALSE]
-  Mutation_metadata_subset <- Mutation_metadata[selected_pt,]
+  Laboratory_data_subset   <- Laboratory_data[selected_pt, 1, drop = FALSE]
 
-  # Single-row count matrix for this patient, sharing the cohort y scale.
-  tp53_stack_subset <- tp53_stack[selected_pt, , drop = FALSE]
+  # Keep only the genes mutated in this patient, in the main figure's row order.
+  pt_calls   <- trimws(as.character(unlist(Mutation_metadata[selected_pt, gene_order])))
+  genes_pt   <- gene_order[!is.na(pt_calls) & pt_calls != '']
+  n_genes_pt <- length(genes_pt)
+
+  if (n_genes_pt == 0) {
+    warning("No mutations recorded for ", selected_pt, "; per-patient oncoprint skipped.")
+    next
+  }
+
+  pt_height_cm <- pt_fixed_h_cm + n_genes_pt * cell_h_cm
+
+  Mutation_metadata_subset <- Mutation_metadata[selected_pt, genes_pt, drop = FALSE]
+  tp53_stack_subset        <- tp53_stack[selected_pt, , drop = FALSE]
 
   bottom_annotation_subset <- cbind(
     Clinical_metadata_selected[selected_pt, c('Cytogenetics', 'Diagnosis', 'WHO class', 'ICC class'), drop = FALSE],
     Singlecell_metadata[selected_pt, c('SC class', 'TP53 clone CNAs',
                                        'TP53 clone evolution', 'Co-mutations'), drop = FALSE]
   )
-
-  ###
 
   top_ha_pt <- HeatmapAnnotation(
     `TP53 variants` = make_grouped_barplot(
@@ -890,71 +960,84 @@ for (selected_pt in pt_order) {
     gap = unit(0, "mm"),
     show_annotation_name = TRUE,
     annotation_name_side = "left",
-    annotation_name_gp = gpar(fontsize = 10, fontfamily = 'sans', fontface = 'bold')
+    annotation_name_rot = 90,
+    annotation_name_offset = unit(8, "mm"),
+    # The plain name is invisible; the italic one is drawn in draw_pt().
+    annotation_name_gp = gpar(fontsize = 10, fontfamily = "sans", fontface = "bold",
+                              col = NA)
   )
 
   bottom_ha_pt <- HeatmapAnnotation(
+    `Blast %` = anno_barplot(
+      Laboratory_data_subset[rownames(Mutation_metadata_subset), "Blast.count"],
+      ylim       = c(0, blast_ymax),
+      height     = unit(blast_bar_cm, "cm"),
+      axis_param = list(side = "left", gp = gpar(fontsize = 9, fontfamily = "sans"))
+    ),
     df = bottom_annotation_subset,
-    `Blast %` = anno_barplot(Laboratory_data_subset[rownames(Mutation_metadata_subset),'Blast.count']),
     simple_anno_size = square_size,
     gap = unit(0.75, "mm"),
-    gp = gpar(lwd = 2, col = 'white'),
+    gp = gpar(lwd = 2, col = "white"),
     col = colors_top_annotation[subset_tracks],
     show_annotation_name = TRUE,
     annotation_name_side = "left",
-    show_legend = TRUE,
-    annotation_name_gp = gpar(fontsize = 10, fontfamily = 'sans', fontface = 'bold'),
-    annotation_legend_param = setNames(
-      rep(list(list(direction = "vertical")), length(subset_tracks)),
-      subset_tracks
-    )
+    annotation_name_rot = 0,
+    annotation_name_offset = unit(c(10, rep(1.5, length(subset_tracks))), "mm"),
+    show_legend = FALSE,
+    # TP53 track names are invisible here; the italic ones are drawn in draw_pt().
+    annotation_name_gp = gpar(fontsize = 10, fontfamily = "sans", fontface = "bold",
+                              col = ifelse(grepl("TP53", c("Blast %", subset_tracks)),
+                                           NA, "black"))
   )
 
-  ###
+  onco_pt <- oncoPrint(
+    t(Mutation_metadata_subset),
+    alter_fun = alter_fun,
+    alter_fun_is_vectorized = FALSE,
+    get_type = get_type_fun,
+    col = col,
+    row_order = genes_pt,
+    show_column_names = TRUE,
+    column_names_gp = gpar(fontsize = 10, fontfamily = "sans"),
+    remove_empty_rows = FALSE,
+    pct_side = "right",
+    border = FALSE,
+    right_annotation = NULL,
+    row_names_side = "left",
+    show_pct = FALSE,
+    row_names_gp = gpar(fontsize = 12, fontfamily = "sans", fontface = "italic"),
+    left_annotation = NULL,
+    show_heatmap_legend = FALSE,
+    bottom_annotation = bottom_ha_pt,
+    top_annotation = top_ha_pt,
+    column_title = "",
+    height = unit(cell_h_cm * n_genes_pt, "cm"),
+    width  = unit(cell_w_cm,           "cm")
+  )
 
-  onco_pt <- oncoPrint(t(Mutation_metadata_subset),
-                       alter_fun = alter_fun,
-                       alter_fun_is_vectorized = FALSE,
-                       get_type = get_type_fun,
-                       col = col,
-                       row_order = gene_order,
-                       show_column_names = TRUE,
-                       remove_empty_rows = FALSE,
-                       pct_side = "right",
-                       border = FALSE,
-                       right_annotation = NULL,
-                       row_names_side = "left", show_pct = FALSE,
-                       row_names_gp = gpar(fontsize = 12, fontfamily = 'sans',
-                                           fontface = 'italic'),
-                       left_annotation = NULL,
-                       show_heatmap_legend = FALSE,
-                       bottom_annotation = bottom_ha_pt,
-                       top_annotation = top_ha_pt,
-                       column_title = "")
+  # Draw the plot, then the italic TP53 track names on top.
+  draw_pt <- function() {
+    draw(onco_pt,
+         show_heatmap_legend = FALSE,
+         show_annotation_legend = FALSE,
+         padding = unit(c(4, 6, 4, 4), "mm"))
+    name_gp <- gpar(fontsize = 10, fontfamily = "sans")
+    draw_anno_name("TP53 variants", lab_tp53_variants, gp = name_gp,
+                   offset = unit(8, "mm"), rot = 90)
+    draw_anno_name("TP53 clone CNAs", lab_tp53_cnas, gp = name_gp,
+                   offset = unit(1.5, "mm"))
+    draw_anno_name("TP53 clone evolution", lab_tp53_evol, gp = name_gp,
+                   offset = unit(1.5, "mm"))
+  }
 
-  png(filename = file.path(results_folder, 'figures/Additional',
-                           paste0("Oncoprint", "_", selected_pt, ".png")),
-      units = "cm", width = 4.65*1.325, height = 16 + tp53_bar_h_cm, res = 300, type='cairo')
-
-  draw(onco_pt,
-       heatmap_legend_side = "right",
-       annotation_legend_side = "right",
-       annotation_legend_list = list(lgd_detection),
-       ht_gap = unit(6, "mm"))
-
+  png(filename = file.path(ext_fig1a_dir, paste0("Oncoprint_", selected_pt, ".png")),
+      units = "cm", width = pt_width_cm, height = pt_height_cm, res = 300, type = "cairo")
+  draw_pt()
   invisible(dev.off())
 
-  pdf(file = file.path(results_folder, 'figures/Additional',
-                       paste0("Oncoprint", "_", selected_pt, ".pdf")),
-      width =  4.65*1.325 / 2.54, height = (16 + tp53_bar_h_cm) / 2.54)
-
-  draw(onco_pt,
-       heatmap_legend_side = "right",
-       annotation_legend_side = "right",
-       annotation_legend_list = list(lgd_detection),
-       ht_gap = unit(6, "mm"))
-
+  pdf(file = file.path(ext_fig1a_dir, paste0("Oncoprint_", selected_pt, ".pdf")),
+      width = pt_width_cm / 2.54, height = pt_height_cm / 2.54)
+  draw_pt()
   invisible(dev.off())
-
 }
 ```

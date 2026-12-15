@@ -4973,22 +4973,6 @@ genes_use    <- rownames(combined[["ADT"]])
 gradient_exp <- rev(brewer.pal(9, "RdBu"))
 pad          <- 0.6
 
-color_map <- c(
-    "B cell"            = "#B07AA1",
-    "Plasma cell"   = "#8CD17D",
-    "CD14+ monocyte"    = "#F28E2B",
-    "CD16+ monocyte"    = "#FFBE7D",
-    "Mono/Macrophage"   = "#5A5A5A",
-    "CD4+ T cell"       = "#9D7660",
-    "CD8+ T cell"       = "#514DAD",
-    "cDC"               = "#F1CE63",
-    "pDC"               = "#86BCB6",
-    "NK cell"           = "#FABFD2",
-    "Erythroblast"      = "#E15759",
-    "HSPC"              = "#4E79A7",
-    "Other T cell"      = "#BAB0AC"
-)
-
 # -------------------------------------------------
 # Build DotPlot data
 # -------------------------------------------------
@@ -5257,59 +5241,6 @@ panel_t <- g_dot$layout$t[panel_idx]
 panel_b <- g_dot$layout$b[panel_idx]
 panel_l <- g_dot$layout$l[panel_idx]
 panel_r <- g_dot$layout$r[panel_idx]
-
-# -------------------------------------------------
-# Celltype color strip
-# -------------------------------------------------
-axisb_idx <- which(g_dot$layout$name == "axis-b")
-axisb_row <- g_dot$layout$t[axisb_idx]
-
-strip_rects <- lapply(
-    celltype_order,
-    function(ct) {
-        x0 <- rescale(
-            ct_pos[ct] - 0.5,
-            from = x_lim
-        )
-
-        x1 <- rescale(
-            ct_pos[ct] + 0.5,
-            from = x_lim
-        )
-
-        rectGrob(
-            x = unit(x0, "npc"),
-            y = unit(0, "npc"),
-            width = unit(x1 - x0, "npc"),
-            height = unit(1, "npc"),
-            just = c("left", "bottom"),
-            gp = gpar(
-                fill = color_map[ct],
-                col = NA
-            )
-        )
-    }
-)
-
-strip_grob <- gTree(
-    children = do.call(gList, strip_rects)
-)
-
-g_dot <- gtable_add_rows(
-    g_dot,
-    heights = unit(0.12, "in"),
-    pos = axisb_row - 1
-)
-
-g_dot <- gtable_add_grob(
-    g_dot,
-    strip_grob,
-    t = axisb_row,
-    b = axisb_row,
-    l = panel_l,
-    r = panel_r,
-    name = "color_strip"
-)
 
 # -------------------------------------------------
 # Top dendrogram: cell types

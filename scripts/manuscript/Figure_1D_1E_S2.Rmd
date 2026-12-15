@@ -2931,7 +2931,10 @@ territory_outlines <- function(df, types, bw = 0.045, coverage = 0.95, n_grid = 
 # A type is "large" if it holds >= direct_min of all cells AND at least min_fit of its
 # label box fits inside its outline. force_arrow / force_direct override per cell type.
 # Arrow labels may sit on top of OTHER clusters (never their own), close to their target.
-#  fig_w : figure width (in), used to size label boxes in data units
+#  fig_w      : figure width (in), used to size label boxes in data units
+#  label_expr : optional named character vector, label -> plotmath string, used only for
+#               DRAWING the label (e.g. to put a gene symbol in italics). Placement and
+#               box size still use the plain label text.
 # Returned list carries attr "xlim"/"ylim"/"aspect" (use with coord_equal + figure height).
 outline_label_layers <- function(df, label_types, label_cols, fig_w, font_size = 9,
                                  bw = 0.045, coverage = 0.95, gap = 5, outline_lwd = 0.55,
@@ -2939,7 +2942,7 @@ outline_label_layers <- function(df, label_types, label_cols, fig_w, font_size =
                                  force_arrow = character(0), force_direct = character(0),
                                  by_count = FALSE, min_frac = 0.15,
                                  outline_darken = 0.45, label_darken = 0.45,
-                                 show_outline = TRUE) {
+                                 show_outline = TRUE, label_expr = NULL) {
     tr   <- territory_outlines(df, label_types, bw = bw, coverage = coverage, gap = gap,
                                by_count = by_count, min_frac = min_frac)
     outl <- tr$outlines
@@ -3058,10 +3061,16 @@ outline_label_layers <- function(df, label_types, label_cols, fig_w, font_size =
 
     ylim <- range(c(df$y, labs$ly - h / 2, labs$ly + h / 2)) + c(-0.02, 0.02) * yr
 
-    lab_layer <- function(d, fill, lwd) geom_label(
-        data = d, aes(lx, ly, label = Celltype), inherit.aes = FALSE, colour = d$dark,
-        fill = fill, fontface = "bold", size = font_size / .pt, label.size = lwd,
-        label.r = unit(0.3 * font_size, "pt"), label.padding = unit(pad_pt, "pt"))
+    # Text drawn in the label: the plain label, or its plotmath string from label_expr
+    # (parsed, so e.g. bolditalic("TP53") is drawn in italics).
+    lab_layer <- function(d, fill, lwd) {
+        d$label_draw <- if (is.null(label_expr)) d$Celltype else unname(label_expr[d$Celltype])
+        geom_label(
+            data = d, aes(lx, ly, label = label_draw), inherit.aes = FALSE, colour = d$dark,
+            fill = fill, fontface = "bold", size = font_size / .pt, label.size = lwd,
+            label.r = unit(0.3 * font_size, "pt"), label.padding = unit(pad_pt, "pt"),
+            parse = !is.null(label_expr))
+    }
     # show_outline = FALSE: regions are still computed (they position the labels) but not drawn
     layers <- if (!show_outline) list() else list(
         geom_path(data = outl, aes(x, y, group = group), inherit.aes = FALSE,
@@ -3203,6 +3212,9 @@ p_no_legend <- p + theme(legend.position = "none")
 # a region dominated by that status.
 OUT_W <- 7
 tp53_labels     <- c("WT" = "TP53 WT", "MUT" = "TP53 MUT")
+# TP53 is a gene symbol, so it is drawn in italics in the labels (plotmath strings).
+tp53_label_expr <- c("TP53 WT"  = 'bolditalic("TP53")~bold("WT")',
+                     "TP53 MUT" = 'bolditalic("TP53")~bold("MUT")')
 # Label colours (darkened for the text): MUT = its fill red, WT = its point-border blue.
 tp53_label_cols <- c("TP53 WT" = unname(tp53_color_map_light["WT"]),
                      "TP53 MUT" = unname(tp53_color_map["MUT"]))
@@ -3216,7 +3228,8 @@ ol_layers <- outline_label_layers(outline_df, levels(outline_df$Celltype), tp53_
                                   fig_w = OUT_W, font_size = 13,
                                   bw = 0.045, coverage = 0.95, gap = 5,
                                   by_count = TRUE, min_frac = 0.10,
-                                  label_darken = 0.45, show_outline = FALSE)
+                                  label_darken = 0.45, show_outline = FALSE,
+                                  label_expr = tp53_label_expr)
 # Height = UMAP height (from the layout) + room for the legend, so adding the legend
 # does not shrink or distort the UMAP; coord_equal keeps the 1:1 axis ratio.
 OUT_H <- OUT_W * attr(ol_layers, "aspect") + LEGEND_H
@@ -3242,6 +3255,7 @@ ggsave(file.path(fig_dir, "Additional/Fig_1D_no_legend.pdf"),
        plot = p_no_legend, width = 5.5, height = 5, device = cairo_pdf)
 ggsave(file.path(fig_dir, "Additional/Fig_1D_no_legend.png"),
        plot = p_no_legend, width = 5.5, height = 5, dpi = 300, bg = "white")
+
 ```
 
 ## - Panel S2

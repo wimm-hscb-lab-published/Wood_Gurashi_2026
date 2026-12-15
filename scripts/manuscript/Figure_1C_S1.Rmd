@@ -857,7 +857,7 @@ Idents(Base_embedding) <- Base_embedding$seurat_clusters
 
 top5_dotplot <- DotPlot(
     Base_embedding,
-    features = top5_features_by_cluster,
+    features = unlist(top5_features_by_cluster, use.names = FALSE),
     assay = "ADT"
 ) +
     RotatedAxis() +
@@ -1016,7 +1016,7 @@ for (cluster_id in cluster_order) {
 }
 
 print(DotPlot(
-    Erythroblast_sub, features = top5_features_by_subcluster, assay = "ADT"
+    Erythroblast_sub, features = unlist(top5_features_by_subcluster, use.names = FALSE), assay = "ADT"
 ) +
     RotatedAxis() +
     ggtitle("Top 5 unique ADT markers per Erythroblast subcluster") +
@@ -1239,7 +1239,7 @@ Idents(Base_embedding) <- Base_embedding$seurat_clusters
 
 top5_dotplot <- DotPlot(
     Base_embedding,
-    features = top5_features_by_cluster,
+    features = unlist(top5_features_by_cluster, use.names = FALSE),
     assay = "ADT"
 ) +
     RotatedAxis() +
@@ -1396,7 +1396,7 @@ for (cluster_id in cluster_order) {
 }
 
 print(DotPlot(
-    Erythroblast_sub, features = top5_features_by_subcluster, assay = "ADT"
+    Erythroblast_sub, features = unlist(top5_features_by_subcluster, use.names = FALSE), assay = "ADT"
 ) +
     RotatedAxis() +
     ggtitle("Top 5 unique ADT markers per Erythroblast subcluster") +
@@ -1630,7 +1630,7 @@ get_adt_marker_outputs <- function(
 
     top_dotplot <- DotPlot(
         obj,
-        features = top_features_by_cluster,
+        features = unlist(top_features_by_cluster, use.names = FALSE),
         assay = "ADT"
     ) +
         RotatedAxis() +
@@ -1970,7 +1970,7 @@ top5_pctdiff_by_cluster_pDC <- dplyr::bind_rows(top5_marker_table_pDC)
 
 pDC_top5_dotplot <- DotPlot(
     Base_embedding_pDCs,
-    features = top5_features_by_cluster_pDC,
+    features = unlist(top5_features_by_cluster_pDC, use.names = FALSE),
     assay = "ADT"
 ) +
     RotatedAxis() +
@@ -2595,7 +2595,7 @@ top5_pctdiff_by_cluster_Other_T <- dplyr::bind_rows(top5_marker_table_Other_T)
 
 Other_T_top5_dotplot <- DotPlot(
     Base_embedding_Other_Ts,
-    features = top5_features_by_cluster_Other_T,
+    features = unlist(top5_features_by_cluster_Other_T, use.names = FALSE),
     assay = "ADT"
 ) +
     RotatedAxis() +
@@ -2842,7 +2842,7 @@ top5_pctdiff_by_cluster_Mono_Mac <- dplyr::bind_rows(top5_marker_table_Mono_Mac)
 
 Mono_Mac_top5_dotplot <- DotPlot(
     Base_embedding_Mono_Mac,
-    features = top5_features_by_cluster_Mono_Mac,
+    features = unlist(top5_features_by_cluster_Mono_Mac, use.names = FALSE),
     assay = "ADT"
 ) +
     RotatedAxis() +

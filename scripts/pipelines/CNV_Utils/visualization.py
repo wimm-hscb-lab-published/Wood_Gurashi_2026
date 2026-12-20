@@ -8,6 +8,8 @@ visualise_variants_by_clone
 plot_integrated_cnv_baf_with_significance
     One figure per clone with stacked BAF, CNV ploidy, and optionally ALT / REF read-depth panels,
     highlighting Wilcoxon-informative and differential (somatic) variants; saved as PNG + PDF.
+    Variants inside a genomic blacklist interval are left out by default (blacklist files are
+    read from ``<project>/resources/blacklists``).
 
 matplotlib, seaborn and scipy.cluster are imported inside the plotting functions.
 """
@@ -19,6 +21,22 @@ import sys
 
 import numpy as np
 import pandas as pd
+
+# Project folder: this file lives in <project>/scripts/pipelines/CNV_Utils/. Set the environment
+# variable TAPESTRI_PROJECT_ROOT to use the package from somewhere else (same convention as
+# DNA_Utils/germline.py).
+PROJECT_ROOT = os.environ.get(
+    "TAPESTRI_PROJECT_ROOT",
+    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")),
+)
+RESOURCES_DIR = os.path.join(PROJECT_ROOT, "resources")
+
+# Blacklist interval files used by plot_integrated_cnv_baf_with_significance when no
+# ``blacklist_paths`` are passed (the project's two hg19 blacklists).
+_DEFAULT_BLACKLIST_FILES = (
+    "hg19-blacklist.v2.bed",
+    "hg19_blacklist_MergedList_Anshul Kundaje_Stanford.csv",
+)
 
 # BAF colour ramp used for single-cell jitter points: value -> RGB (linear interpolation).
 _BAF_POINTS = np.array([0.0, 0.2, 0.5, 0.8, 1.0])
@@ -1074,6 +1092,119 @@ def _plot_log_count_panel(
     ax.tick_params(axis="x", bottom=False, labelbottom=False)
 
 
+def _default_blacklist_paths():
+    """Paths of the project's default blacklist files in ``<project>/resources/blacklists``."""
+    return [
+        os.path.join(RESOURCES_DIR, "blacklists", name)
+        for name in _DEFAULT_BLACKLIST_FILES
+    ]
+
+
+def _norm_blacklist_chrom(value):
+    """'7' -> 'chr7'; 'chr7' unchanged."""
+    value = str(value).strip()
+    if value == "":
+        return value
+    return value if value.startswith("chr") else f"chr{value}"
+
+
+def _read_blacklist_file(path):
+    """
+    Read one blacklist interval file into a ``chr`` / ``start`` / ``end`` frame.
+
+    Same formats as ``DNA_Utils.find_germline_variants``: BED/TSV/TXT (tab-separated, no header,
+    first three columns; a trailing '.gz' is allowed) or CSV with chr/start/end-like headers.
+    """
+    name = path[:-3] if path.lower().endswith(".gz") else path
+    ext = os.path.splitext(name)[1].lower()
+
+    if ext in (".bed", ".tsv", ".txt"):
+        raw = pd.read_csv(path, sep="\t", header=None, comment="#")
+
+        if raw.shape[1] < 3:
+            raise ValueError(f"Blacklist has fewer than 3 columns: {path}")
+
+        frame = raw.iloc[:, :3].copy()
+        frame.columns = ["chr", "start", "end"]
+
+    else:
+        frame = pd.read_csv(path)
+        rename = {}
+
+        for column in frame.columns:
+            cl = str(column).lower().strip()
+
+            if cl in ("chromosome", "chrom", "chr"):
+                rename[column] = "chr"
+            elif cl in ("start", "begin", "chromstart"):
+                rename[column] = "start"
+            elif cl in ("stop", "end", "chromend"):
+                rename[column] = "end"
+
+        frame = frame.rename(columns=rename)[["chr", "start", "end"]].copy()
+
+    frame["chr"] = frame["chr"].map(_norm_blacklist_chrom)
+    frame["start"] = pd.to_numeric(frame["start"], errors="coerce")
+    frame["end"] = pd.to_numeric(frame["end"], errors="coerce")
+    frame = frame.dropna(subset=["chr", "start", "end"]).copy()
+    frame["start"] = frame["start"].astype(int)
+    frame["end"] = frame["end"].astype(int)
+
+    return frame
+
+
+def _load_blacklist_intervals(paths):
+    """
+    Load blacklist files into ``{chromosome: [(start, end), ...]}``.
+
+    Returns ``(intervals, unreadable)`` where ``unreadable`` is a list of ``(path, error)`` for
+    files that could not be read (those are skipped).
+    """
+    intervals = {}
+    unreadable = []
+
+    for path in paths:
+        try:
+            frame = _read_blacklist_file(path)
+        except Exception as exc:
+            unreadable.append((path, exc))
+            continue
+
+        for chrom, sub in frame.groupby("chr"):
+            intervals.setdefault(chrom, []).extend(
+                zip(sub["start"].tolist(), sub["end"].tolist())
+            )
+
+    return intervals, unreadable
+
+
+def _blacklisted_ids(ids, intervals):
+    """
+    Subset of 'chrN:pos...' IDs whose position lies in a blacklist interval.
+
+    Intervals are BED-style (0-based, half-open) and positions are 1-based. IDs that cannot be
+    parsed are never reported as blacklisted.
+    """
+    hits = set()
+
+    if not intervals:
+        return hits
+
+    for item in ids:
+        match = re.match(r"^([^:]+):(\d+)", str(item).strip())
+
+        if match is None:
+            continue
+
+        chrom = _norm_blacklist_chrom(match.group(1))
+        pos0 = int(match.group(2)) - 1
+
+        if any(start <= pos0 < end for start, end in intervals.get(chrom, ())):
+            hits.add(item)
+
+    return hits
+
+
 def plot_integrated_cnv_baf_with_significance(
     df_AF: pd.DataFrame,
     df_cnv_vars: pd.DataFrame,
@@ -1137,6 +1268,9 @@ def plot_integrated_cnv_baf_with_significance(
     ploidy_ci_cap_linewidth: float = 1.0,
     ploidy_ci_cap_linestyle: str = "--",
     cytoband_min_label_spacing: float = 1.5,
+    exclude_blacklisted: bool = True,
+    blacklist_paths: list = None,
+    keep_blacklisted_differential_variants: bool = True,
 ) -> None:
     """
     Create integrated BAF, CNV ploidy, ALT, and REF plots per clone.
@@ -1155,6 +1289,10 @@ def plot_integrated_cnv_baf_with_significance(
     Variants are the ``chr*`` columns of ``df_AF``, ordered by chromosome, arm and position; solid
     lines mark chromosome-arm changes and dashed grey lines cytoband changes. Arm names are shown on
     a top axis and cytoband names on the bottom panel.
+
+    By default variants whose position lies in a genomic blacklist interval are left out of every
+    panel, and CNV columns at blacklisted positions are left out of the ploidy lines. This only
+    changes what is drawn: the input tables and the upstream analysis are not modified.
 
     Parameters
     ----------
@@ -1192,6 +1330,19 @@ def plot_integrated_cnv_baf_with_significance(
         Statistic of the per-amplicon means used for each line.
     ploidy_ci_method : {'percentile', 'sd', 'sem'}
         CI band: ``ploidy_ci_percentiles`` of amplicon means, mean +/- SD, or mean +/- 1.96 SEM.
+    exclude_blacklisted : bool, default True
+        Leave variants in a blacklist interval out of the plot. Set False to plot every variant.
+    blacklist_paths : list of str, optional
+        Blacklist interval files: BED/TSV/TXT (first three columns, optionally gzipped) or CSV with
+        chr/start/end-like headers. Defaults to the project's two hg19 blacklists in
+        ``<project>/resources/blacklists`` (``hg19-blacklist.v2.bed`` and
+        ``hg19_blacklist_MergedList_Anshul Kundaje_Stanford.csv``), where ``<project>`` is the
+        environment variable ``TAPESTRI_PROJECT_ROOT`` or the folder three levels above this file.
+        An empty list applies no blacklist.
+    keep_blacklisted_differential_variants : bool, default True
+        Keep ``differential_variants`` (the somatic variants drawn as diamonds) even when they lie
+        in a blacklist interval; a message lists any that are kept this way. Set False to drop
+        them like any other blacklisted variant.
     height_spacer, font_title, ...
         Remaining arguments control layout, fonts and colours; ``height_spacer`` is unused.
 
@@ -1199,7 +1350,7 @@ def plot_integrated_cnv_baf_with_significance(
     -------
     None
         Returns early (after printing a message) when no ``chr*`` variants, no variants on the
-        selected arms, or no labels to plot are found.
+        selected arms, no variants outside the blacklist, or no labels to plot are found.
 
     Raises
     ------
@@ -1225,6 +1376,10 @@ def plot_integrated_cnv_baf_with_significance(
        caps if ``plot_ploidy_ci_caps``) is drawn behind it.
 
     Extreme/neutral status is NOT recomputed from ploidy values; it is used for merging only.
+
+    Blacklist files that cannot be read are skipped, and a warning is always printed for each of
+    them (also when ``verbose=False``), because the plot then shows variants that would otherwise
+    be left out.
     """
     import matplotlib.pyplot as plt
     import matplotlib.colors as mcolors
@@ -1265,6 +1420,58 @@ def plot_integrated_cnv_baf_with_significance(
     if len(all_germline) == 0:
         vprint("❌ No variants found.")
         return
+
+    # =========================================================================
+    # Blacklist exclusion (display only)
+    # =========================================================================
+    blacklist_intervals = {}
+    blacklist_protected = set()
+
+    if exclude_blacklisted:
+        bl_paths = (
+            list(blacklist_paths)
+            if blacklist_paths is not None
+            else _default_blacklist_paths()
+        )
+
+        blacklist_intervals, bl_unreadable = _load_blacklist_intervals(bl_paths)
+
+        # Always printed: a blacklist that is not applied changes what the plot shows.
+        for bl_path, bl_error in bl_unreadable:
+            print(f"⚠️ Blacklist file not applied (could not read {bl_path}): {bl_error}")
+
+        if bl_paths and len(bl_unreadable) == len(bl_paths):
+            print("⚠️ No blacklist file could be read: blacklisted variants are NOT excluded.")
+
+        sys.stdout.flush()
+
+        if keep_blacklisted_differential_variants:
+            blacklist_protected = {str(v) for v in differential_variants}
+
+        bl_hits = _blacklisted_ids(all_germline, blacklist_intervals)
+        bl_kept = sorted(v for v in bl_hits if str(v) in blacklist_protected)
+        bl_dropped = sorted(v for v in bl_hits if str(v) not in blacklist_protected)
+
+        vprint(
+            f"  Blacklist: {len(bl_paths) - len(bl_unreadable)} of {len(bl_paths)} file(s) read; "
+            f"excluding {len(bl_dropped)} of {len(all_germline)} variants"
+        )
+
+        if bl_dropped:
+            vprint(f"    Excluded: {', '.join(map(str, bl_dropped))}")
+
+        if bl_kept:
+            vprint(
+                "    Kept although blacklisted (differential variants): "
+                f"{', '.join(map(str, bl_kept))}"
+            )
+
+        bl_dropped_set = set(bl_dropped)
+        all_germline = [v for v in all_germline if v not in bl_dropped_set]
+
+        if len(all_germline) == 0:
+            vprint("❌ No variants left after excluding blacklisted variants.")
+            return
 
     cb_intervals, chrom_to_armranges = _build_cytoband_lookups(cytobands)
 
@@ -1382,6 +1589,19 @@ def plot_integrated_cnv_baf_with_significance(
         c for c in _all_cnv_source.columns
         if isinstance(c, str) and c.startswith("chr") and c != "label"
     ]
+
+    if blacklist_intervals:
+        _bl_cnv_cols = {
+            c for c in _blacklisted_ids(_all_cnv_cols, blacklist_intervals)
+            if str(c) not in blacklist_protected
+        }
+
+        if _bl_cnv_cols:
+            _all_cnv_cols = [c for c in _all_cnv_cols if c not in _bl_cnv_cols]
+            vprint(
+                f"  Blacklist: {len(_bl_cnv_cols)} CNV column(s) at blacklisted positions "
+                "left out of the ploidy lines"
+            )
 
     _cnv_col_to_band = {}
 

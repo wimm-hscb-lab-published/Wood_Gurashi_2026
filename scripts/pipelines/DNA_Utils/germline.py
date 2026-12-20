@@ -912,10 +912,7 @@ def find_germline_variants(
     ############################################################################
 
     if blacklist_paths is None:
-        blacklist_paths = [
-            os.path.join(RESOURCES_DIR, "blacklists", "hg19-blacklist.v2.bed"),
-            os.path.join(RESOURCES_DIR, "blacklists", "hg19_blacklist_MergedList_Anshul Kundaje_Stanford.csv"),
-        ]
+        blacklist_paths = []  # blacklist off: reproduces the September 2026 runs
 
     if common_variant_paths is None:
         common_variant_paths = [

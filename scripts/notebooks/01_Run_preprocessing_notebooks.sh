@@ -5,18 +5,24 @@
 #SBATCH --mem=160G
 #SBATCH --time=24:00:00
 #SBATCH --output=01_Run_preprocessing_notebooks_%A_%a.log
+# One array task per NOTEBOOKS entry, all in parallel; keep the upper bound at (entries - 1):
+#SBATCH --array=0-12
 ##SBATCH --constraint=<cpu-feature>   # uncomment to pin one CPU type if the partition is mixed
 #
 # Execute the preprocessing notebooks inside the Mosaic container and render each to HTML.
+# Each notebook runs as its own SLURM array task, so the notebooks run in parallel.
+# The resources above (CPUs, memory, time) apply to each notebook separately.
 #
 # Usage:
-#   sbatch 01_Run_preprocessing_notebooks.sh                # every notebook in NOTEBOOKS, one after another
-#   sbatch --array=0-N 01_Run_preprocessing_notebooks.sh    # one SLURM task per NOTEBOOKS entry (N = count - 1)
-#   sbatch 01_Run_preprocessing_notebooks.sh --all          # every *.ipynb in NB_DIR
-#   bash   01_Run_preprocessing_notebooks.sh --local        # run on this machine instead of through SLURM
+#   sbatch 01_Run_preprocessing_notebooks.sh                  # every notebook in NOTEBOOKS, in parallel
+#   sbatch --array=0-12%4 01_Run_preprocessing_notebooks.sh   # same, at most 4 running at once (%1 = one at a time)
+#   sbatch --array=3 01_Run_preprocessing_notebooks.sh        # only the 4th NOTEBOOKS entry (index starts at 0)
+#   sbatch --array=0-N 01_Run_preprocessing_notebooks.sh --all   # every *.ipynb in NB_DIR (N = count - 1)
+#   bash   01_Run_preprocessing_notebooks.sh --local          # run on this machine, one after another, without SLURM
 #
 # Reproducibility: clustering depends on the CPU type and thread count. Keep the partition,
 # --cpus-per-task and THREADS unchanged between runs; each log records the node and CPU used.
+# Array tasks can land on different nodes: on a mixed partition, set --constraint above.
 #
 # Outputs per notebook (in OUTDIR; default: next to the notebook):
 #   <name>.html                    rendered notebook, also written when a run fails
@@ -26,7 +32,7 @@
 set -uo pipefail
 
 # ── Settings ──
-PROJECT=/project/meadlab/shared/02__Projects/02c__Test
+PROJECT=/project/meadlab/shared/MDS_TP53_Data_Check
 SIF="${PROJECT}/envs/containers/mosaic.sif"
 NB_DIR="${PROJECT}/notebooks/01_preprocessing"
 OUTDIR=""      # empty = same folder as each notebook
@@ -34,20 +40,21 @@ THREADS=8      # threads for numerical libraries; keep equal to --cpus-per-task 
 HASHSEED=42    # PYTHONHASHSEED, set before Python starts
 
 # ── Notebooks to run (uncomment to enable) ──
+# Adding or removing entries changes the count: update "#SBATCH --array" at the top to 0-(entries - 1).
 NOTEBOOKS=(
     01_Preprocessing_MDS001.ipynb
-    # 01_Preprocessing_MDS002.ipynb
-    # 01_Preprocessing_MDS003.ipynb
-    # 01_Preprocessing_MDS005.ipynb
-    # 01_Preprocessing_MDS006.ipynb
-    # 01_Preprocessing_MDS007.ipynb
-    # 01_Preprocessing_MDS008.ipynb
-    # 01_Preprocessing_MDS009.ipynb
-    # 01_Preprocessing_MDS010.ipynb
-    # 01_Preprocessing_MDS011.ipynb
-    # 01_Preprocessing_MDS012.ipynb
-    # 01_Preprocessing_pMDS001.ipynb
-    # 01_Preprocessing_pMDS002.ipynb
+    01_Preprocessing_MDS002.ipynb
+    01_Preprocessing_MDS003.ipynb
+    01_Preprocessing_MDS005.ipynb
+    01_Preprocessing_MDS006.ipynb
+    01_Preprocessing_MDS007.ipynb
+    01_Preprocessing_MDS008.ipynb
+    01_Preprocessing_MDS009.ipynb
+    01_Preprocessing_MDS010.ipynb
+    01_Preprocessing_MDS011.ipynb
+    01_Preprocessing_MDS012.ipynb
+    01_Preprocessing_pMDS001.ipynb
+    01_Preprocessing_pMDS002.ipynb
 )
 
 # ── Options ──
@@ -73,8 +80,19 @@ if (( ALL )); then
     mapfile -t NOTEBOOKS < <(find "${NB_DIR}" -maxdepth 1 -name '*.ipynb' -printf '%f\n' | sort)
 fi
 
-# SLURM array: run only the entry for this task
+# SLURM array: each task runs only the entry matching its index
 if [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
+    N_TOTAL=${#NOTEBOOKS[@]}
+    if (( SLURM_ARRAY_TASK_ID >= N_TOTAL )); then
+        echo "Array index ${SLURM_ARRAY_TASK_ID} has no notebook (the list has ${N_TOTAL}, indices 0-$(( N_TOTAL - 1 ))); nothing to do."
+        exit 0
+    fi
+    if [[ "${SLURM_ARRAY_TASK_ID}" == "${SLURM_ARRAY_TASK_MIN:-}" ]] \
+       && (( ${SLURM_ARRAY_TASK_MAX:-0} < N_TOTAL - 1 )); then
+        echo "NOTE: this array stops at index ${SLURM_ARRAY_TASK_MAX}, but the list has ${N_TOTAL} notebooks;" \
+             "use --array=0-$(( N_TOTAL - 1 )) to run all of them." >&2
+    fi
+    echo "Array task ${SLURM_ARRAY_TASK_ID} of 0-$(( N_TOTAL - 1 )): ${NOTEBOOKS[$SLURM_ARRAY_TASK_ID]}"
     NOTEBOOKS=("${NOTEBOOKS[$SLURM_ARRAY_TASK_ID]}")
 fi
 
@@ -104,9 +122,34 @@ ENV_ARGS=(
     --env NUMBA_NUM_THREADS="${THREADS}"
 )
 
+BIND_ARGS=(--bind /project --bind "${SCRATCH}")
+
 cexec() {
-    "${RUNTIME}" exec --bind /project --bind "${SCRATCH}" "${ENV_ARGS[@]}" "${SIF}" "$@"
+    "${RUNTIME}" exec "${BIND_ARGS[@]}" "${ENV_ARGS[@]}" "${SIF}" "$@"
 }
+
+# ── Writable annotation file (fallback) ──
+# Mosaic saves newly fetched variant annotations into a CSV inside its own package folder, which is
+# read-only in the container ("OSError: [Errno 30] Read-only file system"). Notebooks with a
+# "Variant annotation cache" cell point Mosaic at a file in the project and do not use this.
+# For any notebook without that cell, a throwaway writable copy of the packaged file is bound over
+# the original so the write succeeds; it lives in SCRATCH and is removed at the end.
+cat > "${SCRATCH}/find_annotation_db.py" <<'EOF'
+import importlib.util, os
+spec = importlib.util.find_spec("missionbio")
+for loc in (list(spec.submodule_search_locations or []) if spec else []):
+    path = os.path.join(loc, "annotation", "annotations_database.csv")
+    if os.path.isfile(path):
+        print(path)
+        break
+EOF
+ANNOT_DB=$(cexec python "${SCRATCH}/find_annotation_db.py" 2>/dev/null | tail -n 1)
+if [[ -n "${ANNOT_DB}" ]] && cexec cat "${ANNOT_DB}" > "${SCRATCH}/annotations_database.csv" 2>/dev/null; then
+    BIND_ARGS+=(--bind "${SCRATCH}/annotations_database.csv:${ANNOT_DB}")
+else
+    echo "WARNING: Mosaic's packaged annotation file was not found in the container; a notebook without" \
+         "its own annotation cache cell may fail with 'Read-only file system'." >&2
+fi
 
 # ── Run record (written at the top of each notebook log) ──
 CPU_MODEL=$(lscpu 2>/dev/null | sed -n 's/^Model name:[[:space:]]*//p' | head -1)
@@ -114,6 +157,7 @@ run_record() {
     echo "# host        : $(hostname)"
     echo "# cpu model   : ${CPU_MODEL:-unknown}"
     echo "# slurm job   : ${SLURM_JOB_ID:-none}  partition=${SLURM_JOB_PARTITION:-none}  cpus=${SLURM_CPUS_PER_TASK:-n/a}"
+    echo "# array task  : ${SLURM_ARRAY_JOB_ID:-none}_${SLURM_ARRAY_TASK_ID:-none}"
     echo "# threads     : ${THREADS}   PYTHONHASHSEED=${HASHSEED}"
     echo "# container   : ${SIF}"
     echo "# started     : $(date '+%F %T')"

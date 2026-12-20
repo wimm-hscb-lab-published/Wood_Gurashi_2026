@@ -5,16 +5,23 @@
 #SBATCH --mem=160G
 #SBATCH --time=48:00:00
 #SBATCH --output=03_Run_sample_analysis_notebooks_%A_%a.log
+# One array task per NOTEBOOKS entry, all in parallel. The range covers the full list (23 entries);
+# an index with no enabled notebook exits at once, so entries can be commented in or out freely.
+# Raise the upper bound only if the list grows beyond 23 entries:
+#SBATCH --array=0-22
 ##SBATCH --constraint=<cpu-feature>   # uncomment to pin one CPU type if the partition is mixed
 #
 # Execute the per-patient sample-analysis notebooks inside the Mosaic container and render each to HTML.
+# Each notebook runs as its own SLURM array task, so the notebooks run in parallel.
+# The resources above (CPUs, memory, time) apply to each notebook separately.
 #
 # Usage:
-#   sbatch 03_Run_sample_analysis_notebooks.sh                # every notebook in NOTEBOOKS, one after another
-#   sbatch --array=0-N 03_Run_sample_analysis_notebooks.sh    # one SLURM task per NOTEBOOKS entry (N = count - 1)
-#   sbatch 03_Run_sample_analysis_notebooks.sh --all          # every *.ipynb in NB_DIR
-#   bash   03_Run_sample_analysis_notebooks.sh --local        # run on this machine instead of through SLURM
-#   bash   03_Run_sample_analysis_notebooks.sh --check        # only run the network and input checks, then stop
+#   sbatch 03_Run_sample_analysis_notebooks.sh                  # every enabled notebook in NOTEBOOKS, in parallel
+#   sbatch --array=0-22%4 03_Run_sample_analysis_notebooks.sh   # same, at most 4 running at once (%1 = one at a time)
+#   sbatch --array=3 03_Run_sample_analysis_notebooks.sh        # only the 4th enabled NOTEBOOKS entry (index starts at 0)
+#   sbatch --array=0-N 03_Run_sample_analysis_notebooks.sh --all   # every *.ipynb in NB_DIR (N = count - 1)
+#   bash   03_Run_sample_analysis_notebooks.sh --local          # run on this machine, one after another, without SLURM
+#   bash   03_Run_sample_analysis_notebooks.sh --check          # only run the network and input checks, then stop
 #
 # Requires the 02 protein-filtered H5 files, the resource files in <PROJECT>/resources/ listed in
 # notebooks/03_sample_analysis/README.md, and internet access to the Mission Bio annotation service.
@@ -22,6 +29,7 @@
 #
 # Reproducibility: these notebooks run UMAP and clustering, which depend on the CPU type and thread count.
 # Keep the partition, --cpus-per-task and THREADS unchanged between runs; each log records the node and CPU used.
+# Array tasks can land on different nodes: on a mixed partition, set --constraint above.
 #
 # Outputs per notebook (in OUTDIR; default: next to the notebook):
 #   <name>.html                    rendered notebook, also written when a run fails
@@ -31,7 +39,7 @@
 set -uo pipefail
 
 # ── Settings ──
-PROJECT=/project/meadlab/shared/02__Projects/02c__Test
+PROJECT=/project/meadlab/shared/MDS_TP53_Data_Check
 SIF="${PROJECT}/envs/containers/mosaic.sif"
 NB_DIR="${PROJECT}/notebooks/03_sample_analysis"
 OUTDIR=""      # empty = same folder as each notebook
@@ -39,30 +47,31 @@ THREADS=8      # threads for numerical libraries; keep equal to --cpus-per-task 
 HASHSEED=42    # PYTHONHASHSEED, set before Python starts
 
 # ── Notebooks to run (uncomment to enable) ──
+# Array indices count only the enabled (uncommented) entries, starting at 0.
 NOTEBOOKS=(
     03_Sample_Analysis_MDS001_Donor_A.ipynb
-    # 03_Sample_Analysis_MDS001_Donor_B.ipynb
-    # 03_Sample_Analysis_MDS001_Donor_C.ipynb
-    # 03_Sample_Analysis_MDS002_Donor_A.ipynb
-    # 03_Sample_Analysis_MDS002_Donor_B.ipynb
-    # 03_Sample_Analysis_MDS002_Donor_C.ipynb
-    # 03_Sample_Analysis_MDS003_Donor_A.ipynb
-    # 03_Sample_Analysis_MDS003_Donor_B.ipynb
-    # 03_Sample_Analysis_MDS005_Donor_A.ipynb
-    # 03_Sample_Analysis_MDS005_Donor_B.ipynb
-    # 03_Sample_Analysis_MDS006_Donor_A.ipynb
-    # 03_Sample_Analysis_MDS006_Donor_B.ipynb
-    # 03_Sample_Analysis_MDS007_Donor_A.ipynb
-    # 03_Sample_Analysis_MDS008_Donor_A.ipynb
-    # 03_Sample_Analysis_MDS008_Donor_B.ipynb
-    # 03_Sample_Analysis_MDS009_Donor_A.ipynb
-    # 03_Sample_Analysis_MDS009_Donor_B.ipynb
-    # 03_Sample_Analysis_MDS010_Donor_A.ipynb
-    # 03_Sample_Analysis_MDS010_Donor_B.ipynb
-    # 03_Sample_Analysis_MDS011_Donor_A.ipynb
-    # 03_Sample_Analysis_MDS011_Donor_B.ipynb
-    # 03_Sample_Analysis_pMDS001_Donor_A.ipynb
-    # 03_Sample_Analysis_pMDS002_Donor_A.ipynb
+    03_Sample_Analysis_MDS001_Donor_B.ipynb
+    03_Sample_Analysis_MDS001_Donor_C.ipynb
+    03_Sample_Analysis_MDS002_Donor_A.ipynb
+    03_Sample_Analysis_MDS002_Donor_B.ipynb
+    03_Sample_Analysis_MDS002_Donor_C.ipynb
+    03_Sample_Analysis_MDS003_Donor_A.ipynb
+    03_Sample_Analysis_MDS003_Donor_B.ipynb
+    03_Sample_Analysis_MDS005_Donor_A.ipynb
+    03_Sample_Analysis_MDS005_Donor_B.ipynb
+    03_Sample_Analysis_MDS006_Donor_A.ipynb
+    03_Sample_Analysis_MDS006_Donor_B.ipynb
+    03_Sample_Analysis_MDS007_Donor_A.ipynb
+    03_Sample_Analysis_MDS008_Donor_A.ipynb
+    03_Sample_Analysis_MDS008_Donor_B.ipynb
+    03_Sample_Analysis_MDS009_Donor_A.ipynb
+    03_Sample_Analysis_MDS009_Donor_B.ipynb
+    03_Sample_Analysis_MDS010_Donor_A.ipynb
+    03_Sample_Analysis_MDS010_Donor_B.ipynb
+    03_Sample_Analysis_MDS011_Donor_A.ipynb
+    03_Sample_Analysis_MDS011_Donor_B.ipynb
+    03_Sample_Analysis_pMDS001_Donor_A.ipynb
+    03_Sample_Analysis_pMDS002_Donor_A.ipynb
 )
 
 # ── Options ──
@@ -89,8 +98,19 @@ if (( ALL )); then
     mapfile -t NOTEBOOKS < <(find "${NB_DIR}" -maxdepth 1 -name '*.ipynb' -printf '%f\n' | sort)
 fi
 
-# SLURM array: run only the entry for this task
+# SLURM array: each task runs only the entry matching its index
 if [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
+    N_TOTAL=${#NOTEBOOKS[@]}
+    if (( SLURM_ARRAY_TASK_ID >= N_TOTAL )); then
+        echo "Array index ${SLURM_ARRAY_TASK_ID} has no notebook (${N_TOTAL} enabled in the list); nothing to do."
+        exit 0
+    fi
+    if [[ "${SLURM_ARRAY_TASK_ID}" == "${SLURM_ARRAY_TASK_MIN:-}" ]] \
+       && (( ${SLURM_ARRAY_TASK_MAX:-0} < N_TOTAL - 1 )); then
+        echo "NOTE: this array stops at index ${SLURM_ARRAY_TASK_MAX}, but the list has ${N_TOTAL} notebooks;" \
+             "use --array=0-$(( N_TOTAL - 1 )) to run all of them." >&2
+    fi
+    echo "Array task ${SLURM_ARRAY_TASK_ID} (${N_TOTAL} notebook(s) enabled): ${NOTEBOOKS[$SLURM_ARRAY_TASK_ID]}"
     NOTEBOOKS=("${NOTEBOOKS[$SLURM_ARRAY_TASK_ID]}")
 fi
 
@@ -130,6 +150,7 @@ run_record() {
     echo "# host        : $(hostname)"
     echo "# cpu model   : ${CPU_MODEL:-unknown}"
     echo "# slurm job   : ${SLURM_JOB_ID:-none}  partition=${SLURM_JOB_PARTITION:-none}  cpus=${SLURM_CPUS_PER_TASK:-n/a}"
+    echo "# array task  : ${SLURM_ARRAY_JOB_ID:-none}_${SLURM_ARRAY_TASK_ID:-none}"
     echo "# threads     : ${THREADS}   PYTHONHASHSEED=${HASHSEED}"
     echo "# container   : ${SIF}"
     echo "# started     : $(date '+%F %T')"

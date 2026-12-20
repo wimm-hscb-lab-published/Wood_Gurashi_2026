@@ -5,15 +5,22 @@
 #SBATCH --mem=64G
 #SBATCH --time=24:00:00
 #SBATCH --output=02_Run_protein_filtering_notebooks_%A_%a.log
+# One array task per NOTEBOOKS entry, all in parallel. The range covers the full list (13 entries);
+# an index with no enabled notebook exits at once, so entries can be commented in or out freely.
+# Raise the upper bound only if the list grows beyond 13 entries:
+#SBATCH --array=0-12
 #
 # Execute the protein-filtering notebooks inside the Mosaic container and render each to HTML.
+# Each notebook runs as its own SLURM array task, so the notebooks run in parallel.
+# The resources above (CPUs, memory, time) apply to each notebook separately.
 #
 # Usage:
-#   sbatch 02_Run_protein_filtering_notebooks.sh                # every notebook in NOTEBOOKS, one after another
-#   sbatch --array=0-N 02_Run_protein_filtering_notebooks.sh    # one SLURM task per NOTEBOOKS entry (N = count - 1)
-#   sbatch 02_Run_protein_filtering_notebooks.sh --all          # every *.ipynb in NB_DIR
-#   bash   02_Run_protein_filtering_notebooks.sh --local        # run on this machine instead of through SLURM
-#   bash   02_Run_protein_filtering_notebooks.sh --check        # only run the input checks, then stop
+#   sbatch 02_Run_protein_filtering_notebooks.sh                  # every enabled notebook in NOTEBOOKS, in parallel
+#   sbatch --array=0-12%4 02_Run_protein_filtering_notebooks.sh   # same, at most 4 running at once (%1 = one at a time)
+#   sbatch --array=3 02_Run_protein_filtering_notebooks.sh        # only the 4th enabled NOTEBOOKS entry (index starts at 0)
+#   sbatch --array=0-N 02_Run_protein_filtering_notebooks.sh --all   # every *.ipynb in NB_DIR (N = count - 1)
+#   bash   02_Run_protein_filtering_notebooks.sh --local          # run on this machine, one after another, without SLURM
+#   bash   02_Run_protein_filtering_notebooks.sh --check          # only run the input checks, then stop
 #
 # Requires the 01 preprocessing exports. For multiplexed experiments, BAM demultiplexing runs only if
 # the run's BAM file is in raw_data/bam/<EXPERIMENT>/ (otherwise the notebook skips that step); it then
@@ -27,7 +34,7 @@
 set -uo pipefail
 
 # ── Settings ──
-PROJECT=/project/meadlab/shared/02__Projects/02c__Test
+PROJECT=/project/meadlab/shared/MDS_TP53_Data_Check
 SIF="${PROJECT}/envs/containers/mosaic.sif"
 NB_DIR="${PROJECT}/notebooks/02_protein_filtering"
 OUTDIR=""      # empty = same folder as each notebook
@@ -35,20 +42,21 @@ THREADS=8      # threads for numerical libraries; keep equal to --cpus-per-task
 HASHSEED=42    # PYTHONHASHSEED, set before Python starts
 
 # ── Notebooks to run (uncomment to enable) ──
+# Array indices count only the enabled (uncommented) entries, starting at 0.
 NOTEBOOKS=(
     02_Protein_Filtering_MDS001.ipynb
-    # 02_Protein_Filtering_MDS002.ipynb
-    # 02_Protein_Filtering_MDS003.ipynb
-    # 02_Protein_Filtering_MDS005.ipynb
-    # 02_Protein_Filtering_MDS006.ipynb
-    # 02_Protein_Filtering_MDS007.ipynb
-    # 02_Protein_Filtering_MDS008.ipynb
-    # 02_Protein_Filtering_MDS009.ipynb
-    # 02_Protein_Filtering_MDS010.ipynb
-    # 02_Protein_Filtering_MDS011.ipynb
-    # 02_Protein_Filtering_MDS012.ipynb
-    # 02_Protein_Filtering_pMDS001.ipynb
-    # 02_Protein_Filtering_pMDS002.ipynb
+    02_Protein_Filtering_MDS002.ipynb
+    02_Protein_Filtering_MDS003.ipynb
+    02_Protein_Filtering_MDS005.ipynb
+    02_Protein_Filtering_MDS006.ipynb
+    02_Protein_Filtering_MDS007.ipynb
+    02_Protein_Filtering_MDS008.ipynb
+    02_Protein_Filtering_MDS009.ipynb
+    02_Protein_Filtering_MDS010.ipynb
+    02_Protein_Filtering_MDS011.ipynb
+    02_Protein_Filtering_MDS012.ipynb
+    02_Protein_Filtering_pMDS001.ipynb
+    02_Protein_Filtering_pMDS002.ipynb
 )
 
 # ── Options ──
@@ -71,8 +79,19 @@ if (( ALL )); then
     mapfile -t NOTEBOOKS < <(find "${NB_DIR}" -maxdepth 1 -name '*.ipynb' -printf '%f\n' | sort)
 fi
 
-# SLURM array: run only the entry for this task
+# SLURM array: each task runs only the entry matching its index
 if [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
+    N_TOTAL=${#NOTEBOOKS[@]}
+    if (( SLURM_ARRAY_TASK_ID >= N_TOTAL )); then
+        echo "Array index ${SLURM_ARRAY_TASK_ID} has no notebook (${N_TOTAL} enabled in the list); nothing to do."
+        exit 0
+    fi
+    if [[ "${SLURM_ARRAY_TASK_ID}" == "${SLURM_ARRAY_TASK_MIN:-}" ]] \
+       && (( ${SLURM_ARRAY_TASK_MAX:-0} < N_TOTAL - 1 )); then
+        echo "NOTE: this array stops at index ${SLURM_ARRAY_TASK_MAX}, but the list has ${N_TOTAL} notebooks;" \
+             "use --array=0-$(( N_TOTAL - 1 )) to run all of them." >&2
+    fi
+    echo "Array task ${SLURM_ARRAY_TASK_ID} (${N_TOTAL} notebook(s) enabled): ${NOTEBOOKS[$SLURM_ARRAY_TASK_ID]}"
     NOTEBOOKS=("${NOTEBOOKS[$SLURM_ARRAY_TASK_ID]}")
 fi
 
@@ -112,6 +131,7 @@ run_record() {
     echo "# host        : $(hostname)"
     echo "# cpu model   : ${CPU_MODEL:-unknown}"
     echo "# slurm job   : ${SLURM_JOB_ID:-none}  partition=${SLURM_JOB_PARTITION:-none}  cpus=${SLURM_CPUS_PER_TASK:-n/a}"
+    echo "# array task  : ${SLURM_ARRAY_JOB_ID:-none}_${SLURM_ARRAY_TASK_ID:-none}"
     echo "# threads     : ${THREADS}   PYTHONHASHSEED=${HASHSEED}"
     echo "# container   : ${SIF}"
     echo "# started     : $(date '+%F %T')"

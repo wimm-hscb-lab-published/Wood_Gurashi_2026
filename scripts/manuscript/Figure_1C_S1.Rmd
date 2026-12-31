@@ -4938,17 +4938,8 @@ p_outlined <- p_no_legend + ol_layers +
 # ============================================================
 save_dir <- "/project/meadlab/shared/02__Projects/02b__Tapestri/results/figures"
 dir.create(save_dir, recursive = TRUE, showWarnings = FALSE)
-ggsave(file.path(save_dir, "Fig_1C.pdf"), plot = p, width = 6.25, height = 5.75, device = cairo_pdf)
-ggsave(file.path(save_dir, "Fig_1C.png"), plot = p, width = 6.25, height = 5.75, dpi = 300, bg = "white")
-ggsave(file.path(save_dir, "Fig_1C_outlined.pdf"), plot = p_outlined, width = OUT_W, height = OUT_H, device = cairo_pdf)
-ggsave(file.path(save_dir, "Fig_1C_outlined.png"), plot = p_outlined, width = OUT_W, height = OUT_H, dpi = 300, bg = "white")
-
-save_dir <- "/project/meadlab/shared/02__Projects/02b__Tapestri/results/figures/Additional"
-dir.create(save_dir, recursive = TRUE, showWarnings = FALSE)
-ggsave(file.path(save_dir, "UMAP_celltypes_merged_labels_no_legend.pdf"),
-       plot = p_no_legend, width = 5.5, height = 5, device = cairo_pdf)
-ggsave(file.path(save_dir, "UMAP_celltypes_merged_labels_no_legend.png"),
-       plot = p_no_legend, width = 5.5, height = 5, dpi = 300, bg = "white")
+ggsave(file.path(save_dir, "Fig_1C.pdf"), plot = p_outlined, width = OUT_W, height = OUT_H, device = cairo_pdf)
+ggsave(file.path(save_dir, "Fig_1C.png"), plot = p_outlined, width = OUT_W, height = OUT_H, dpi = 300, bg = "white")
 ```
 
 ## - Fig S1

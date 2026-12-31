@@ -596,6 +596,12 @@ cat("\nTotal matched across all samples:", sum(alignment_summary$n_matched),
 
 stopifnot(exists("DNA_data_list"), exists("combined"))
 
+# Mutant cells per variant among ALL DNA cells, before cells without protein data
+# are dropped (used in the mutation plot report of section 9)
+n_mutant_all_dna <- lapply(DNA_data_list, function(df) {
+    vapply(df, function(v) sum(v %in% 1:2), integer(1))
+})
+
 # ---- 1. Drop unmatched rows from every sample's matrix -----------------------
 DNA_data_list_matched <- lapply(names(DNA_data_list), function(sample_id) {
     df <- DNA_data_list[[sample_id]]
@@ -1864,6 +1870,8 @@ ggsave(
 
 One figure per mutation and per clone, per sample: the mutant (or clone) cells on the protein UMAP coloured by cell type, with their cell-type composition bar underneath.
 
+Every curated mutation is attempted. `Mutations/mutation_plot_report.csv` lists each one with its number of mutant cells and, if it has no figure, the reason.
+
 ```{r}
 # ============================================================
 # Additional figures: one UMAP + composition bar per mutation / clone
@@ -1883,7 +1891,7 @@ stopifnot(
     "Clone" %in% colnames(combined_dna_pro@meta.data)
 )
 
-add_fig_dir <- "/project/meadlab/shared/02__Projects/02b__Tapestri/results/figures/Additional"
+add_fig_dir <- file.path(local_wd_folder, "results/figures/Additional")
 mut_dir     <- file.path(add_fig_dir, "Mutations")
 clone_dir   <- file.path(add_fig_dir, "Clones")
 dir.create(mut_dir,   recursive = TRUE, showWarnings = FALSE)
@@ -1897,6 +1905,8 @@ DIST_LABEL_INSIDE_MIN <- 10     # segments at least this wide get their % writte
 DIST_LABEL_GAP        <- 9      # minimum spacing (in % units) between call-out labels
 DIST_FIG_W            <- 4.8
 DIST_FIG_H            <- 6.6
+DIST_CD3_DEPLETED     <- c("PT17", "PT18")   # marked with a star in the mutation figures
+DIST_CD3_NOTE         <- "* CD3-depleted sample: T cells removed before loading,\n  proportions altered"
 
 # ---- Shared inputs ------------------------------------------------------------
 dist_umap <- as.data.frame(Embeddings(combined_dna_pro, "umap")[, 1:2, drop = FALSE])
@@ -1966,6 +1976,73 @@ dist_wrap <- function(x, width = 38) {
 
 dist_safe <- function(x) gsub("_+", "_", gsub("[^A-Za-z0-9.+-]+", "_", x))
 
+# ---- Mutations missing from the genotype matrices of section 4 ------------------
+# Used for these figures only: TP53 status, Figs 1D / 1E / S2 and the VAF correlation
+# still use the matrices of section 4.
+
+# Not detected by scDNA-seq (mutation table): a missing figure is expected for these
+dist_not_in_sc <- c("PT05 SETBP1 R498W", "PT07 SRSF2 P96Rfs*148", "PT07 GATA2 H65Rfs*119")
+
+# "NM_x:c.2719delG" and "c.2719del" are the same variant: drop the transcript and the
+# optional deleted / duplicated bases
+dist_norm_cdna <- function(x) {
+    x <- sub("^.*:", "", norm_key(x))
+    sub("(DEL|DUP)[ACGT]+$", "\\1", x)
+}
+
+# "p.(Gly646TrpfsTer12)" -> "G646WFS*12"
+dist_norm_protein <- function(x) {
+    x   <- gsub("[()]", "", sub("^.*p\\.", "", trimws(as.character(x))))
+    aa3 <- c(Ala = "A", Arg = "R", Asn = "N", Asp = "D", Cys = "C", Gln = "Q", Glu = "E",
+             Gly = "G", His = "H", Ile = "I", Leu = "L", Lys = "K", Met = "M", Phe = "F",
+             Pro = "P", Ser = "S", Thr = "T", Trp = "W", Tyr = "Y", Val = "V", Ter = "*")
+    for (a in names(aa3)) x <- gsub(a, aa3[[a]], x, fixed = TRUE)
+    x <- norm_key(x)
+    x[x %in% c("", "NA", "?")] <- NA_character_
+    x
+}
+
+# Find one variant in a sample's metadata. Returns its ID only if the match is unique;
+# otherwise `note` says what was found, so nothing is guessed.
+dist_find_variant <- function(meta, gene, cdna, aa_change) {
+    col   <- function(p) grep(p, colnames(meta), ignore.case = TRUE, value = TRUE)[1]
+    ids   <- as.character(meta[[1]])
+    in_gene <- norm_key(meta[[col("^gene$")]]) == norm_key(gene)
+    in_gene[is.na(in_gene)] <- FALSE
+    m_cdna  <- dist_norm_cdna(meta[[col("^cdna$")]])
+
+    hit <- which(in_gene & m_cdna == dist_norm_cdna(cdna)); how <- "cDNA name"
+    if (length(hit) == 0 && !is.na(aa_change) && !is.na(col("^protein$"))) {
+        hit <- which(in_gene & dist_norm_protein(meta[[col("^protein$")]]) == dist_norm_protein(aa_change))
+        how <- "protein change"
+    }
+    if (length(hit) == 1) return(list(id = ids[hit], note = paste("found by", how)))
+    if (length(hit) > 1) {
+        return(list(id = NA_character_, note = paste0(length(hit), " possible matches by ", how, ": ",
+                                                      paste(head(ids[hit], 5), collapse = "; "))))
+    }
+    # Same gene and same first cDNA position: listed for checking, never plotted
+    p0   <- sub("^C\\.([0-9]+).*$", "\\1", dist_norm_cdna(cdna))
+    near <- which(in_gene & sub("^C\\.([0-9]+).*$", "\\1", m_cdna) == p0)
+    list(id = NA_character_, note = if (length(near) > 0) {
+        paste0("not in the variant metadata; similar: ",
+               paste(substr(ids[head(near, 5)], 1, 60), collapse = "; "))
+    } else "not in the variant metadata")
+}
+
+# Genotypes of one variant for every DNA cell of a sample, named by Seurat cell name
+dist_read_variant <- function(s, id) {
+    vm   <- variant_manifest[variant_manifest$sample_id == s, ]
+    path <- variant_matrix_path(vm$experiment, vm$donor)
+    hdr  <- names(data.table::fread(path, nrows = 0, check.names = FALSE))
+    if (!id %in% hdr) return(NULL)
+    dt <- as.data.frame(data.table::fread(path, select = c(hdr[1], id), check.names = FALSE,
+                                          showProgress = FALSE))
+    df <- data.frame(v = as.integer(dt[[id]]), row.names = as.character(dt[[hdr[1]]]))
+    df <- align_curated_dna_to_seurat(df, s, sample_id_to_suffix, seurat_name_lookup)
+    setNames(df$v, rownames(df))
+}
+
 # Grey cohort background (every DNA-matched cell)
 dist_bg <- dist_rast(geom_point(
     data = dist_umap, aes(x = x, y = y), inherit.aes = FALSE,
@@ -1987,7 +2064,7 @@ dist_axis_layers <- list(
 )
 
 # ---- One figure: highlighted cells on the UMAP + composition bar ---------------
-plot_highlight <- function(cells, title, subtitle, out_dir, file_stub) {
+plot_highlight <- function(cells, title, subtitle, out_dir, file_stub, caption = NULL) {
     ct <- as.character(dist_meta[cells, DIST_CELLTYPE_COL])
     ct[is.na(ct)] <- "Unknown"
     present <- c(intersect(dist_ct_order, unique(ct)), sort(setdiff(unique(ct), dist_ct_order)))
@@ -2066,8 +2143,9 @@ plot_highlight <- function(cells, title, subtitle, out_dir, file_stub) {
     fig <- p_umap / p_bar +
         plot_layout(heights = c(1, 0.2), guides = "collect") +
         plot_annotation(
-            title = title, subtitle = subtitle,
+            title = title, subtitle = subtitle, caption = caption,
             theme = theme(
+                plot.caption  = element_text(hjust = 0, size = 8, colour = "grey25"),
                 plot.title    = element_text(face = "bold", hjust = 0.5, size = 13, lineheight = 0.95),
                 plot.subtitle = element_text(hjust = 0.5, size = 9.5, colour = "grey30")
             )
@@ -2082,6 +2160,7 @@ plot_highlight <- function(cells, title, subtitle, out_dir, file_stub) {
 
 # ---- Run for every sample ------------------------------------------------------
 set.seed(123)
+mut_report <- list()
 for (s in names(DNA_data_list)) {
     g     <- DNA_data_list[[s]]
     cells <- intersect(rownames(g), colnames(combined_dna_pro))
@@ -2097,21 +2176,65 @@ for (s in names(DNA_data_list)) {
     short <- make.unique(short, sep = " #")
 
     # ---- Mutations: cells carrying the mutation (Het or Hom/Hem) --------------
-    n_mut_plots <- 0L
-    for (j in seq_along(short)) {
-        v         <- suppressWarnings(as.integer(g[[j]]))
-        genotyped <- !is.na(v) & v %in% 0:2
-        mutant    <- !is.na(v) & v %in% 1:2
-        if (!any(mutant)) next
+    # Genotypes from section 4, then any mutation of this sample missing from them
+    geno  <- setNames(lapply(g, function(v) suppressWarnings(as.integer(v))), short)
+    n_dna <- setNames(as.integer(n_mutant_all_dna[[s]][colnames(g)]), short)
+    note  <- setNames(rep("in the curated genotype matrix", length(short)), short)
 
-        plot_highlight(
-            cells     = cells[mutant],
-            title     = dist_wrap(short[j]),
-            subtitle  = sprintf("%s | %d mutant cells of %d genotyped", s, sum(mutant), sum(genotyped)),
-            out_dir   = mut_dir,
-            file_stub = paste(s, short[j])
+    want <- curated_variants[curated_variants$sample_id == s, c("sample_id", "gene", "cdna", "aa_change")]
+    want$short <- paste(want$gene, ifelse(is.na(want$aa_change), want$cdna, want$aa_change))
+    want <- want[!want$short %in% short, , drop = FALSE]
+
+    if (nrow(want) > 0) {
+        vm   <- variant_manifest[variant_manifest$sample_id == s, ]
+        meta <- as.data.frame(data.table::fread(variant_metadata_path(vm$experiment, vm$donor),
+                                                check.names = FALSE, showProgress = FALSE))
+        for (k in seq_len(nrow(want))) {
+            nm    <- want$short[k]
+            found <- dist_find_variant(meta, want$gene[k], want$cdna[k], want$aa_change[k])
+            v     <- if (is.na(found$id)) NULL else dist_read_variant(s, found$id)
+            geno[[nm]] <- if (is.null(v)) rep(NA_integer_, length(cells)) else unname(v[cells])
+            n_dna[nm]  <- if (is.null(v)) NA_integer_ else sum(v %in% 1:2)
+            note[nm]   <- if (!is.na(found$id) && is.null(v)) {
+                paste0(found$id, " is in the metadata but not in the genotype matrix")
+            } else if (!is.na(found$id)) paste0(found$note, " (", substr(found$id, 1, 60), ")") else found$note
+        }
+        rm(meta)
+    }
+
+    patient     <- sub("_FU$", "", s)
+    star        <- if (patient %in% DIST_CD3_DEPLETED) " *" else ""
+    n_mut_plots <- 0L
+    for (nm in names(geno)) {
+        v         <- geno[[nm]]
+        genotyped <- v %in% 0:2
+        mutant    <- v %in% 1:2
+
+        if (any(mutant)) {
+            plot_highlight(
+                cells     = cells[mutant],
+                title     = sprintf("%s%s  |  %s", s, star, nm),
+                subtitle  = sprintf("n = %d mutant cells (of %d genotyped)", sum(mutant), sum(genotyped)),
+                out_dir   = mut_dir,
+                file_stub = paste(s, nm),
+                caption   = if (nzchar(star)) DIST_CD3_NOTE else NULL
+            )
+            n_mut_plots <- n_mut_plots + 1L
+        }
+
+        mut_report[[length(mut_report) + 1]] <- data.frame(
+            sample_id         = s,
+            mutation          = nm,
+            detected_in_scDNA = if (paste(patient, nm) %in% dist_not_in_sc) "No" else "Yes",
+            plotted           = if (any(mutant)) "Yes" else "No",
+            mutant_cells      = sum(mutant),        # cells with protein data = cells on the UMAP
+            genotyped_cells   = sum(genotyped),
+            mutant_cells_all_DNA = unname(n_dna[nm]),  # including cells without protein data
+            note = if (any(mutant) || is.na(n_dna[nm])) unname(note[nm])
+                   else if (n_dna[nm] > 0) "mutant cells found, but none has protein data"
+                   else "genotyped, but no mutant cell",
+            row.names = NULL, stringsAsFactors = FALSE
         )
-        n_mut_plots <- n_mut_plots + 1L
     }
 
     # ---- Clones: cells assigned to each clone ---------------------------------
@@ -2135,6 +2258,15 @@ for (s in names(DNA_data_list)) {
 
     message(s, ": ", n_mut_plots, " mutation figure(s), ", n_clone_plots, " clone figure(s)")
 }
+
+# ---- Report: every mutation, plotted or not -------------------------------------
+mut_report <- do.call(rbind, mut_report)
+write.csv(mut_report, file.path(mut_dir, "mutation_plot_report.csv"), row.names = FALSE)
+
+not_plotted <- mut_report[mut_report$plotted == "No" & mut_report$detected_in_scDNA == "Yes", , drop = FALSE]
+cat("\nMutation figures:", sum(mut_report$plotted == "Yes"), "| detected in scDNA but not plotted:",
+    nrow(not_plotted), "\n")
+if (nrow(not_plotted) > 0) print(not_plotted, row.names = FALSE, right = FALSE)
 ```
 
 # 10. Investigating co-mutations
